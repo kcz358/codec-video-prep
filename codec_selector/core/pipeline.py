@@ -453,8 +453,10 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
         return items, frames, elapsed_since(t_inner)
 
     cfg = config.normalized()
-    ensure_dir(cfg.out_dir)
-    out_dir = Path(cfg.out_dir)
+    persist_outputs = bool(cfg.persist_outputs)
+    if persist_outputs:
+        ensure_dir(cfg.out_dir)
+    out_dir = Path(cfg.out_dir) if cfg.out_dir else None
 
     t0 = time.perf_counter()
     meta = probe_video(cfg.video)
@@ -729,9 +731,11 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
     images_rgb_all = np.stack(all_canvases, axis=0).astype(np.uint8)
     timing["stack_canvases"] = elapsed_since(t0)
 
-    t0 = time.perf_counter()
-    canvas_files = save_canvases(images_rgb_all, str(out_dir), fmt=str(cfg.canvas_format), quality=95)
-    timing["save_canvases"] = elapsed_since(t0)
+    canvas_files: List[str] = []
+    if persist_outputs:
+        t0 = time.perf_counter()
+        canvas_files = save_canvases(images_rgb_all, str(out_dir), fmt=str(cfg.canvas_format), quality=95)
+        timing["save_canvases"] = elapsed_since(t0)
 
     t0 = time.perf_counter()
     patch_position = np.concatenate(all_patch_pos, axis=0).astype(np.int32)
@@ -746,13 +750,15 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
     )
     src_patch_position = np.zeros_like(src_patch_position_raw)
     src_patch_position[raster_idx] = src_patch_position_raw
-    np.save(str(out_dir / "src_patch_position.npy"), src_patch_position, allow_pickle=False)
-    np.save(str(out_dir / "frame_ids.npy"), np.asarray(frame_ids, dtype=np.int32), allow_pickle=False)
-    timing["save_numpy_outputs"] = elapsed_since(t0)
+    frame_ids_array = np.asarray(frame_ids, dtype=np.int32)
+    if persist_outputs:
+        np.save(str(out_dir / "src_patch_position.npy"), src_patch_position, allow_pickle=False)
+        np.save(str(out_dir / "frame_ids.npy"), frame_ids_array, allow_pickle=False)
+        timing["save_numpy_outputs"] = elapsed_since(t0)
 
     sbs_video_path = None
     masked_video_path = None
-    if bool(cfg.save_mask_video) and all_keep_patch_masks:
+    if persist_outputs and bool(cfg.save_mask_video) and all_keep_patch_masks:
         t0 = time.perf_counter()
         keep_patch_mask_full = np.concatenate(all_keep_patch_masks, axis=0).astype(np.uint8)
         out_fps = float(cfg.video_fps) if float(cfg.video_fps) > 0 else float(cfg.sample_fps)
@@ -812,7 +818,7 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
         "group_limit_debug": group_limit_debug,
         "readiness_coverage_bins": int(cfg.readiness_coverage_bins),
         "readiness_delta_ratio": float(cfg.readiness_delta_ratio),
-        "save_mask_video": bool(cfg.save_mask_video),
+        "save_mask_video": bool(cfg.save_mask_video) and persist_outputs,
         "verbose": bool(cfg.verbose),
         "adaptive_anchor": bool(cfg.adaptive_anchor),
         "adaptive_anchor_w_center": float(cfg.adaptive_anchor_w_center),
@@ -849,7 +855,7 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
         "total_patches": int(patch_position.shape[0]),
         "canvas_files": canvas_files,
         "jpg_files": canvas_files,
-        "out_dir": str(out_dir),
+        "out_dir": str(out_dir) if out_dir is not None else "",
         "src_patch_position_sorted_by_t": True,
         "canvas_pixels_sorted_by_t": True,
         "groups": all_group_meta,
@@ -857,17 +863,18 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
         "group_processing_timing_sec": group_processing_timings,
     }
     summary = _jsonable(summary)
-    meta_path = out_dir / "meta.json"
-    t0 = time.perf_counter()
     timing["total"] = elapsed_since(t_pipeline_start)
     timing["write_meta_json"] = 0.0
     summary["timing_sec"] = _jsonable(timing)
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(summary, f, ensure_ascii=False, indent=2)
-    timing["write_meta_json"] = elapsed_since(t0)
-    summary["timing_sec"] = _jsonable(timing)
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(summary, f, ensure_ascii=False, indent=2)
+    meta_path = out_dir / "meta.json" if persist_outputs else None
+    if persist_outputs:
+        t0 = time.perf_counter()
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False, indent=2)
+        timing["write_meta_json"] = elapsed_since(t0)
+        summary["timing_sec"] = _jsonable(timing)
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False, indent=2)
     print(
         "[timing] "
         f"total={timing.get('total', 0.0):.3f}s "
@@ -878,8 +885,11 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
     )
 
     return PipelineResult(
-        out_dir=str(out_dir),
-        meta_path=str(meta_path),
+        out_dir=str(out_dir) if out_dir is not None else "",
+        meta_path=str(meta_path) if meta_path is not None else "",
         canvas_files=canvas_files,
         summary=summary,
+        canvases_rgb=images_rgb_all if not persist_outputs else None,
+        src_patch_positions=src_patch_position if not persist_outputs else None,
+        frame_ids=frame_ids_array if not persist_outputs else None,
     )

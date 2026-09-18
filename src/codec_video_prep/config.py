@@ -8,7 +8,7 @@ from dataclasses import dataclass
 @dataclass
 class PreinferConfig:
     video: str
-    out_dir: str
+    out_dir: str = ""
     num_sampled_frames: int = 1024
     group_size: int = 32
     target_canvas: int = 0

@@ -45,6 +45,9 @@ class PipelineResult:
     meta_path: str
     canvas_files: List[str]
     summary: Dict[str, Any]
+    canvases_rgb: Optional[Any] = None
+    src_patch_positions: Optional[Any] = None
+    frame_ids: Optional[Any] = None
 
 
 @dataclass
@@ -91,6 +94,7 @@ class BitcostReadinessConfig:
 
     canvas_format: str = "jpg"
     save_mask_video: bool = False
+    persist_outputs: bool = True
     video_fps: float = 0.0
     verbose: bool = False
 
@@ -132,6 +136,7 @@ class BitcostReadinessConfig:
         self.iframe_score_clip_mode = str(self.iframe_score_clip_mode).lower().strip()
         self.readiness_sum_threshold_mode = str(self.readiness_sum_threshold_mode).lower().strip()
         self.canvas_format = str(self.canvas_format).lower().strip()
+        self.persist_outputs = bool(self.persist_outputs)
         self.decode_backend = str(self.decode_backend).lower().strip()
         if self.decode_backend not in {"ffmpeg_native", "cv_reader_pixels"}:
             self.decode_backend = "ffmpeg_native"

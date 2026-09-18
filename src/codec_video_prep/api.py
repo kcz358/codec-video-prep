@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from codec_selector.core.config import BitcostReadinessConfig
 from codec_selector.core.pipeline import run_bitcost_readiness
 
@@ -20,6 +22,18 @@ class PreinferResult:
     out_dir: str
     meta_path: str
     canvas_files: List[str]
+    summary: Dict[str, Any]
+
+    @property
+    def timings(self) -> Dict[str, Any]:
+        return dict(self.summary.get("timings") or self.summary.get("timing_sec") or {})
+
+
+@dataclass
+class InMemoryPreinferResult:
+    canvases_rgb: np.ndarray
+    src_patch_positions: np.ndarray
+    frame_ids: np.ndarray
     summary: Dict[str, Any]
 
     @property
@@ -192,5 +206,78 @@ def run_preinfer_config(config: PreinferConfig) -> PreinferResult:
         out_dir=str(result.out_dir),
         meta_path=str(result.meta_path),
         canvas_files=list(result.canvas_files),
+        summary=summary,
+    )
+
+
+def run_preinfer_memory(
+    video: str,
+    **kwargs: Any,
+) -> InMemoryPreinferResult:
+    """Run preprocessing and return NumPy arrays without writing artifacts."""
+    kwargs.pop("out_dir", None)
+    return run_preinfer_memory_config(PreinferConfig(video=video, out_dir="", **kwargs))
+
+
+def run_preinfer_memory_config(config: PreinferConfig) -> InMemoryPreinferResult:
+    """Run a configured preprocessing pipeline entirely in memory."""
+    _configure_native_threads(config)
+    cfg = BitcostReadinessConfig(
+        video=str(config.video),
+        out_dir="",
+        frame_sampling_mode=str(config.frame_sampling_mode),
+        sample_fps=float(config.sample_fps),
+        num_sampled_frames=int(config.num_sampled_frames),
+        grouping_mode=str(config.grouping_mode),
+        group_size=int(config.group_size),
+        target_canvas=int(config.target_canvas),
+        images_per_group=int(config.images_per_group),
+        patch=int(config.patch),
+        max_pixels=int(config.max_pixels),
+        block_size=int(config.block_size),
+        min_group_frames=int(config.min_group_frames),
+        max_group_frames=int(config.max_group_frames),
+        bitcost_grid=str(config.bitcost_grid),
+        canvas_format=str(config.canvas_format),
+        avoid_keyframes=bool(config.avoid_keyframes),
+        readiness_sum_threshold=float(config.readiness_sum_threshold),
+        readiness_sum_threshold_mode=str(config.readiness_sum_threshold_mode),
+        readiness_norm_sum_threshold=float(config.readiness_norm_sum_threshold),
+        iframe_score_clip_mode=str(config.iframe_score_clip_mode),
+        iframe_score_clip_percentile=float(config.iframe_score_clip_percentile),
+        bpppf_clamp_min=0.015,
+        bpppf_clamp_max=0.09,
+        readiness_coverage_bins=3,
+        readiness_delta_ratio=0.05,
+        frame_score_norm_mode="none",
+        frame_score_norm_floor_ratio=0.5,
+        frame_score_norm_allow_boost=False,
+        save_mask_video=False,
+        persist_outputs=False,
+        verbose=bool(config.verbose),
+        adaptive_anchor=bool(config.adaptive_anchor),
+        adaptive_anchor_w_center=float(config.adaptive_anchor_w_center),
+        adaptive_anchor_w_low_bc=float(config.adaptive_anchor_w_low_bc),
+        adaptive_gop=bool(config.adaptive_gop),
+        adaptive_gop_gamma=float(config.adaptive_gop_gamma),
+        adaptive_gop_percentile=float(config.adaptive_gop_percentile),
+        event_aggregation=bool(config.event_aggregation),
+        event_aggregation_bins=int(config.event_aggregation_bins),
+        event_aggregation_min_blocks=int(config.event_aggregation_min_blocks),
+        parallel_decode_cv_reader=bool(config.parallel_decode_cv_reader),
+        decode_backend=str(config.decode_backend),
+        parallel_segments=int(config.parallel_segments),
+        threads_per_segment=int(config.threads_per_segment),
+        segment_guard_frames=int(config.segment_guard_frames),
+    )
+    result = run_bitcost_readiness(cfg)
+    if result.canvases_rgb is None or result.src_patch_positions is None or result.frame_ids is None:
+        raise RuntimeError("memory preprocessing did not return arrays")
+    summary = dict(result.summary)
+    summary["timings"] = dict(summary.get("timing_sec") or {})
+    return InMemoryPreinferResult(
+        canvases_rgb=result.canvases_rgb,
+        src_patch_positions=result.src_patch_positions,
+        frame_ids=result.frame_ids,
         summary=summary,
     )

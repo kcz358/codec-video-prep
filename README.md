@@ -1,4 +1,24 @@
-# codec-video-prep (v0.2.5)
+# codec-video-prep (v0.2.8)
+
+## In-memory API
+
+Use `run_preinfer_memory` to return NumPy arrays without creating canvas images,
+NPY files, metadata JSON, or an output directory:
+
+```python
+from codec_video_prep import run_preinfer_memory
+
+result = run_preinfer_memory(
+    "/path/to/video.mp4",
+    frame_sampling_mode="fps",
+    sample_fps=4,
+)
+
+canvases = result.canvases_rgb
+positions = result.src_patch_positions
+frame_ids = result.frame_ids
+metadata = result.summary
+```
 
 Codec-aware video preprocessing for training and inference. Extracts codec-level bitcost information from **H.264 / HEVC / VP9** videos and turns them into patch-canvases ready for downstream vision models.
 
@@ -421,6 +441,7 @@ The old import path and CLI names are kept as aliases:
 
 - Python ≥ 3.10
 - numpy >= 1.23, < 2.0
-- opencv-python-headless < 4.12
+- NumPy >= 2.0
+- opencv-python >= 4.12
 - Pillow
 - Patched FFmpeg shared libraries (bundled in the wheel or built from `build_pixel_ffmpeg.sh`)
