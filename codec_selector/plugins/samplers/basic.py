@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Frame sampling plugins."""
 
+import math
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -66,26 +67,47 @@ def sample_fps_plus_pkt_size_peak(meta: VideoMetadata, cfg: BitcostReadinessConf
 def sample_frames(meta: VideoMetadata, cfg: BitcostReadinessConfig) -> Tuple[List[int], Dict[str, Any]]:
     mode = str(cfg.frame_sampling_mode).lower().strip()
     debug: Dict[str, Any] = {"frame_sampling_mode": mode}
+    bounded = cfg.start is not None or cfg.end is not None
+    first, stop = 0, int(meta.total_frames)
+    if bounded:
+        start = 0.0 if cfg.start is None else float(cfg.start)
+        end = None if cfg.end is None else float(cfg.end)
+        if not math.isfinite(start) or start < 0 or (end is not None and (not math.isfinite(end) or end <= start)):
+            raise ValueError("start/end must be finite, nonnegative seconds with end > start")
+        if meta.fps <= 0:
+            raise ValueError("video fps is required for start/end sampling")
+        first = min(int(meta.total_frames), int(math.ceil(start * meta.fps)))
+        if end is not None:
+            stop = min(int(meta.total_frames), int(math.ceil(end * meta.fps)))
+        if first >= stop:
+            raise ValueError("start/end selects no video frames")
+        debug["start_frame"] = first
+        debug["end_frame"] = stop
+    count = stop - first
     if mode == "all_frames":
-        frame_ids = sample_all_frames(meta.total_frames)
+        frame_ids = [first + fid for fid in sample_all_frames(count)]
     elif mode == "uniform_count":
         if int(cfg.num_sampled_frames) <= 0:
             raise ValueError("uniform_count sampling requires num_sampled_frames > 0")
-        frame_ids = sample_uniform_count(meta.total_frames, cfg.num_sampled_frames)
+        frame_ids = [first + fid for fid in sample_uniform_count(count, cfg.num_sampled_frames)]
     elif mode == "pkt_size_peak":
         frame_ids, pkt_dbg = sample_pkt_size_peak(meta, cfg)
+        frame_ids = [fid for fid in frame_ids if first <= fid < stop]
         debug["pkt_size_peak_debug"] = pkt_dbg
         if not frame_ids:
-            frame_ids = sample_fps(meta.total_frames, meta.fps, cfg.sample_fps)
+            frame_ids = [first + fid for fid in sample_fps(count, meta.fps, cfg.sample_fps)]
             debug["fallback"] = "fps"
     elif mode == "fps_plus_pkt_size_peak":
         frame_ids, pkt_dbg = sample_fps_plus_pkt_size_peak(meta, cfg)
+        if bounded:
+            peak_ids = [fid for fid in frame_ids if first <= fid < stop]
+            frame_ids = sorted(set(peak_ids) | {first + fid for fid in sample_fps(count, meta.fps, cfg.sample_fps)})
         debug["pkt_size_peak_debug"] = pkt_dbg
         if not frame_ids:
-            frame_ids = sample_fps(meta.total_frames, meta.fps, cfg.sample_fps)
+            frame_ids = [first + fid for fid in sample_fps(count, meta.fps, cfg.sample_fps)]
             debug["fallback"] = "fps"
     else:
-        frame_ids = sample_fps(meta.total_frames, meta.fps, cfg.sample_fps)
+        frame_ids = [first + fid for fid in sample_fps(count, meta.fps, cfg.sample_fps)]
 
     debug["sampled_frames"] = int(len(frame_ids))
     return [int(x) for x in frame_ids], debug

@@ -12,6 +12,8 @@ result = run_preinfer_memory(
     "/path/to/video.mp4",
     frame_sampling_mode="fps",
     sample_fps=4,
+    start=10.0,
+    end=20.0,
 )
 
 canvases = result.canvases_rgb
@@ -19,6 +21,10 @@ positions = result.src_patch_positions
 frame_ids = result.frame_ids
 metadata = result.summary
 ```
+
+`start` and `end` are optional seconds in the original video. The range is
+`[start, end)`; omitted bounds use the video boundaries. Returned frame IDs
+refer to the original video.
 
 Codec-aware video preprocessing for training and inference. Extracts codec-level bitcost information from **H.264 / HEVC / VP9** videos and turns them into patch-canvases ready for downstream vision models.
 
@@ -92,6 +98,7 @@ codec-video-prep \
 | Parameter | Default | Description |
 |---|---|---|
 | `--video` | **required** | Path to input video file |
+| `--start` / `--end` | unset | Optional segment boundaries in seconds (`start` inclusive, `end` exclusive) |
 | `--out_dir` | **required** | Output directory for canvases and metadata |
 | `--canvas_format` | `jpg` | Canvas image format: `jpg`, `png`, or `npy` |
 | `--save_mask_video` | `False` | Save a side-by-side mask visualization video |

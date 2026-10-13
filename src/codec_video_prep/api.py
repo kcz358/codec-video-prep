@@ -93,11 +93,15 @@ def run_preinfer(
     parallel_segments: int = 0,
     threads_per_segment: int = 4,
     segment_guard_frames: int = 30,
+    start: float | None = None,
+    end: float | None = None,
 ) -> PreinferResult:
     """Run the optimized H.264/HEVC bitcost readiness preprocessing path."""
     config = PreinferConfig(
         video=video,
         out_dir=out_dir,
+        start=start,
+        end=end,
         num_sampled_frames=num_sampled_frames,
         group_size=group_size,
         target_canvas=target_canvas,
@@ -146,6 +150,8 @@ def run_preinfer_config(config: PreinferConfig) -> PreinferResult:
     cfg = BitcostReadinessConfig(
         video=str(config.video),
         out_dir=str(config.out_dir),
+        start=config.start,
+        end=config.end,
         frame_sampling_mode=str(config.frame_sampling_mode),
         sample_fps=float(config.sample_fps),
         num_sampled_frames=int(config.num_sampled_frames),
@@ -225,6 +231,8 @@ def run_preinfer_memory_config(config: PreinferConfig) -> InMemoryPreinferResult
     cfg = BitcostReadinessConfig(
         video=str(config.video),
         out_dir="",
+        start=config.start,
+        end=config.end,
         frame_sampling_mode=str(config.frame_sampling_mode),
         sample_fps=float(config.sample_fps),
         num_sampled_frames=int(config.num_sampled_frames),

@@ -13,6 +13,8 @@ def build_parser() -> argparse.ArgumentParser:
     # basic params
     ap.add_argument("--video", required=True)
     ap.add_argument("--out_dir", required=True)
+    ap.add_argument("--start", type=float, default=None, help="Start time in seconds (inclusive)")
+    ap.add_argument("--end", type=float, default=None, help="End time in seconds (exclusive)")
     ap.add_argument("--num_sampled_frames", type=int, default=1024)
     ap.add_argument("--group_size", type=int, default=32)
     ap.add_argument("--target_canvas", type=int, default=0,

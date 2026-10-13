@@ -54,6 +54,8 @@ class PipelineResult:
 class BitcostReadinessConfig:
     video: str
     out_dir: str
+    start: Optional[float] = None
+    end: Optional[float] = None
 
     frame_sampling_mode: str = "fps"
     sample_fps: float = 4.0

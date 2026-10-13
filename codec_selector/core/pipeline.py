@@ -239,9 +239,12 @@ def _shift_frame_ids_off_keyframes(
     keyframe_ids: List[int],
     total_frames: int,
     offset: int = 1,
+    first_frame: int = 0,
+    end_frame: Optional[int] = None,
 ) -> List[int]:
     key_set = set(int(x) for x in keyframe_ids)
     total = int(max(1, int(total_frames)))
+    stop = total if end_frame is None else min(total, int(end_frame))
     step = int(max(1, int(offset)))
     out: List[int] = []
     for fid in frame_ids:
@@ -253,7 +256,7 @@ def _shift_frame_ids_off_keyframes(
         found = False
         for d in range(step, step * 4 + 1, step):
             for cand in (fid0 + d, fid0 - d):
-                if 0 <= int(cand) < total and int(cand) not in key_set:
+                if first_frame <= int(cand) < stop and int(cand) not in key_set:
                     repl = int(cand)
                     found = True
                     break
@@ -267,9 +270,12 @@ def _dedup_and_refill_frame_ids(
     frame_ids: List[int],
     total_frames: int,
     keyframe_ids: Optional[List[int]] = None,
+    first_frame: int = 0,
+    end_frame: Optional[int] = None,
 ) -> List[int]:
     target_len = int(len(frame_ids))
     total = int(max(1, int(total_frames)))
+    stop = total if end_frame is None else min(total, int(end_frame))
     key_set = set(int(x) for x in (keyframe_ids or []))
 
     used = set()
@@ -284,9 +290,9 @@ def _dedup_and_refill_frame_ids(
     if len(deduped) >= target_len:
         return deduped[:target_len]
 
-    seed = sorted(deduped) if deduped else [0]
+    seed = sorted(deduped) if deduped else [first_frame]
     candidates = []
-    for fid in range(total):
+    for fid in range(first_frame, stop):
         if fid in used or fid in key_set:
             continue
         nearest = min(abs(int(fid) - int(s)) for s in seed) if seed else int(fid)
@@ -299,7 +305,7 @@ def _dedup_and_refill_frame_ids(
         used.add(int(fid))
 
     if len(deduped) < target_len:
-        for fid in range(total):
+        for fid in range(first_frame, stop):
             if fid in used:
                 continue
             deduped.append(int(fid))
@@ -466,6 +472,8 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
 
     t0 = time.perf_counter()
     frame_ids, sampling_debug = sample_frames(meta, cfg)
+    first_frame = int(sampling_debug.get("start_frame", 0))
+    end_frame = int(sampling_debug.get("end_frame", meta.total_frames))
     timing["sample_frames"] = elapsed_since(t0)
     keyframe_ids: List[int] = []
     if cfg.frame_sampling_mode == "all_frames" and bool(cfg.avoid_keyframes):
@@ -480,11 +488,15 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
             keyframe_ids=keyframe_ids,
             total_frames=int(meta.total_frames),
             offset=int(cfg.avoid_keyframe_offset),
+            first_frame=first_frame,
+            end_frame=end_frame,
         )
         frame_ids = _dedup_and_refill_frame_ids(
             frame_ids=frame_ids,
             total_frames=int(meta.total_frames),
             keyframe_ids=keyframe_ids,
+            first_frame=first_frame,
+            end_frame=end_frame,
         )
         sampling_debug["keyframes_found"] = int(len(keyframe_ids))
         sampling_debug["sampled_frames_after_keyframe_shift"] = int(len(frame_ids))

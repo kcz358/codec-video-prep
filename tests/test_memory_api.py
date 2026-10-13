@@ -25,11 +25,13 @@ def test_run_preinfer_memory_returns_arrays_without_persistence(monkeypatch):
         )
 
     monkeypatch.setattr(api, "run_bitcost_readiness", fake_run)
-    result = api.run_preinfer_memory("video.mp4", sample_fps=2)
+    result = api.run_preinfer_memory("video.mp4", sample_fps=2, start=1.0, end=3.0)
 
     assert captured["config"].out_dir == ""
     assert captured["config"].persist_outputs is False
     assert captured["config"].save_mask_video is False
+    assert captured["config"].start == 1.0
+    assert captured["config"].end == 3.0
     assert result.canvases_rgb is canvases
     assert result.src_patch_positions is positions
     assert result.frame_ids is frame_ids
