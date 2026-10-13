@@ -20,8 +20,10 @@ items = cv_reader_fetch_bitcost(clip['video'], ids.tolist(), export_pixels=1, ex
 scores, _ = motion_bitcost_block_scores(items, h, w, 16, 2, clip['fps'], 'adaptive', .5, 'median')
 fixed_masks = np.zeros((len(ids), gh//2, gw//2), bool)
 full = gh*gw//4
+cursor = 0
 for group in clip['groups']:
-    indices = np.flatnonzero((ids/clip['fps'] >= group['start_sec']) & (ids/clip['fps'] < group['end_sec']))
+    indices = np.arange(cursor, cursor + group['frames'])
+    cursor += group['frames']
     anchor = int(np.flatnonzero(ids == group['anchor_frame'])[0])
     fixed_masks[anchor] = True
     candidates = indices[indices != anchor]
