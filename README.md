@@ -1,4 +1,4 @@
-# codec-video-prep (v0.2.8)
+# codec-video-prep (v0.2.9)
 
 ## In-memory API
 
@@ -452,3 +452,70 @@ The old import path and CLI names are kept as aliases:
 - opencv-python >= 4.12
 - Pillow
 - Patched FFmpeg shared libraries (bundled in the wheel or built from `build_pixel_ffmpeg.sh`)
+
+## Motion scoring and variable token budgets (v0.2.9)
+
+The default remains bitcost scoring with fixed canvases per group. Enable
+motion scoring and a clip-wide visual token budget explicitly:
+
+```python
+result = run_preinfer_memory(
+    "/path/to/video.mp4",
+    score_source="bitcost_mv",
+    retain_ratio=0.30,
+    motion_weight=0.5,
+    motion_compensate="median",
+    frame_sampling_mode="fps",
+    sample_fps=8,
+    grouping_mode="fixed",
+    group_size=32,
+)
+```
+
+The ratio applies to unique sampled frames at the prepared spatial resolution,
+including full-frame anchors. Each complete `block_size × block_size` patch
+block counts as one visual token. The budget is rounded down to whole blocks;
+updates compete across all groups, so groups can retain different amounts.
+Every nonempty group retains one full-frame anchor. A budget below the anchor
+cost raises `ValueError`; increase the ratio or the group length. Unusable
+frames can leave the requested budget underfilled; the actual count is reported
+in `summary["token_budget"]`.
+
+H.264, HEVC and VP9 export codec prediction vectors on an 8-pixel grid, retaining
+both reference lists and fractional-pixel displacement. No optical-flow pass or
+residual extraction is performed. For each valid reference, velocity is
+`-MV / (current_pts - reference_pts)` in resized pixels per second. Missing
+reference timing uses one source-frame period and is counted in
+`summary["motion_scoring"]["missing_reference_dt_cells"]`. `median` subtracts
+per-frame median velocity to reduce global translation; `none` retains it.
+The larger valid reference magnitude represents each cell. Bitcost uses
+`log1p(cost)`; both signals use a shared 95th-percentile positive-value scale
+across sampled frames and clip to `[0, 1]`. Motion has a scale floor of one
+prepared pixel per second. A block's score is the mean of
+`(1 - motion_weight) * normalized_bitcost + motion_weight * normalized_motion`.
+Grouping continues to use the existing bitcost readiness rules.
+
+Return arrays and source coordinates keep their existing layout. Selected
+blocks are packed globally; only the final output is padded to a multiple of
+`images_per_group`, with invalid source coordinates `[-1, -1, -1]`. The Aero
+restoration interface ignores those slots. Canvas counts no longer describe
+individual GOP budgets; use `summary["groups"][i]["selected_tokens"]`.
+`retain_ratio` and `target_canvas` cannot be combined.
+
+The CLI accepts the same four new options. Existing training callers that do
+not forward new codec arguments can explicitly activate the mode through their
+process environment, without changing training code:
+
+```bash
+export CODEC_VIDEO_PREP_SCORE_SOURCE=bitcost_mv
+export CODEC_VIDEO_PREP_RETAIN_RATIO=0.30
+```
+
+These environment settings override the corresponding API/config values. With
+neither setting present, existing calls retain the old mode.
+
+The selected-frame native readers accept `export_motion=1` and return an
+additional `motion` float32 array of shape `[grid_h, grid_w, 2, 4]`, whose last
+axis is `[dx_pixels, dy_pixels, signed_dt_seconds, valid]`. Intra frames have
+zero valid references. This is codec prediction motion, not ground-truth object
+motion. The array is returned only when requested.

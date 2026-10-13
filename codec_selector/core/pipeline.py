@@ -24,6 +24,8 @@ from codec_selector.plugins.groupers.readiness import (
 )
 from codec_selector.plugins.packers.collage import save_canvases, save_mask_video
 from codec_selector.plugins.samplers.basic import sample_frames
+from codec_selector.plugins.scorers.motion_bitcost import motion_bitcost_block_scores
+from codec_selector.plugins.selectors.token_budget import select_token_budget
 from codec_selector.plugins.scorers.bitcost import bitcost_items_to_score_maps
 from codec_selector.plugins.selectors.topk_2x2_bitcost import process_group_topk_2x2
 from codec_selector.codec_patch_gop.utils import ensure_dir, sha1_8
@@ -437,6 +439,7 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
         items = cv_reader_fetch_bitcost(
             str(cfg.video), [int(x) for x in frame_ids],
             bitcost_grid=str(cfg.bitcost_grid),
+            export_motion=int(cfg.score_source == "bitcost_mv"),
             parallel_segments=int(cfg.parallel_segments),
             threads_per_segment=int(cfg.threads_per_segment),
             segment_guard_frames=int(cfg.segment_guard_frames),
@@ -448,6 +451,7 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
         items = cv_reader_fetch_bitcost(
             str(cfg.video), [int(x) for x in frame_ids],
             bitcost_grid=str(cfg.bitcost_grid),
+            export_motion=int(cfg.score_source == "bitcost_mv"),
             export_pixels=1,
             out_w=int(prepared_w),
             out_h=int(prepared_h),
@@ -558,40 +562,51 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
     if len(bitcost_items) != len(frame_ids):
         raise RuntimeError(f"bitcost fetch mismatch: {len(bitcost_items)} vs {len(frame_ids)}")
 
-    t0 = time.perf_counter()
-    score_maps = bitcost_items_to_score_maps(
-        bitcost_items=bitcost_items,
-        out_h=int(h1),
-        out_w=int(w1),
-        bitcost_grid=str(cfg.bitcost_grid),
-        bitcost_pct=float(cfg.bitcost_pct),
-        bitcost_log_scale=bool(cfg.bitcost_log_scale),
-        codec_name=str(meta.codec_name),
+    need_legacy_scores = (
+        (cfg.score_source == "bitcost" and cfg.retain_ratio is None)
+        or cfg.grouping_mode != "fixed" or cfg.adaptive_gop or cfg.adaptive_anchor
+        or cfg.iframe_score_clip_mode != "none" or cfg.frame_score_norm_mode != "none"
     )
-    timing["bitcost_to_score_maps"] = elapsed_since(t0)
-
-    iframe_score_clip_debug: Optional[Dict[str, Any]] = None
-    if str(cfg.iframe_score_clip_mode).lower().strip() != "none":
+    iframe_score_clip_debug = frame_score_norm_debug = None
+    if need_legacy_scores:
         t0 = time.perf_counter()
-        score_maps, iframe_score_clip_debug = _clip_iframe_score_maps(
-            score_maps=score_maps,
+        score_maps = bitcost_items_to_score_maps(
             bitcost_items=bitcost_items,
-            mode=str(cfg.iframe_score_clip_mode),
-            percentile=float(cfg.iframe_score_clip_percentile),
+            out_h=int(h1),
+            out_w=int(w1),
+            bitcost_grid=str(cfg.bitcost_grid),
+            bitcost_pct=float(cfg.bitcost_pct),
+            bitcost_log_scale=bool(cfg.bitcost_log_scale),
+            codec_name=str(meta.codec_name),
         )
-        timing["clip_iframe_score_maps"] = elapsed_since(t0)
+        timing["bitcost_to_score_maps"] = elapsed_since(t0)
 
-    frame_score_norm_debug: Optional[Dict[str, Any]] = None
-    if str(cfg.frame_score_norm_mode) == "frame_mean_floor":
-        t0 = time.perf_counter()
-        score_maps, frame_score_norm_debug = normalize_score_maps_frame_mean_floor(
-            score_maps=score_maps,
-            patch=int(cfg.patch),
-            block_size=int(cfg.block_size),
-            floor_ratio=float(cfg.frame_score_norm_floor_ratio),
-            allow_boost=bool(cfg.frame_score_norm_allow_boost),
-        )
-        timing["normalize_score_maps"] = elapsed_since(t0)
+        iframe_score_clip_debug: Optional[Dict[str, Any]] = None
+        if str(cfg.iframe_score_clip_mode).lower().strip() != "none":
+            t0 = time.perf_counter()
+            score_maps, iframe_score_clip_debug = _clip_iframe_score_maps(
+                score_maps=score_maps,
+                bitcost_items=bitcost_items,
+                mode=str(cfg.iframe_score_clip_mode),
+                percentile=float(cfg.iframe_score_clip_percentile),
+            )
+            timing["clip_iframe_score_maps"] = elapsed_since(t0)
+
+        frame_score_norm_debug: Optional[Dict[str, Any]] = None
+        if str(cfg.frame_score_norm_mode) == "frame_mean_floor":
+            t0 = time.perf_counter()
+            score_maps, frame_score_norm_debug = normalize_score_maps_frame_mean_floor(
+                score_maps=score_maps,
+                patch=int(cfg.patch),
+                block_size=int(cfg.block_size),
+                floor_ratio=float(cfg.frame_score_norm_floor_ratio),
+                allow_boost=bool(cfg.frame_score_norm_allow_boost),
+            )
+            timing["normalize_score_maps"] = elapsed_since(t0)
+
+    else:
+        score_maps = [np.zeros((1, 1), dtype=np.float32)] * len(frame_ids)
+        timing["bitcost_to_score_maps"] = 0.0
 
     fps_safe = float(meta.fps) if float(meta.fps) > 0 else 1.0
     pixel_count = float(max(1, int(meta.width) * int(meta.height)))
@@ -599,13 +614,15 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
     bits_per_pixel_per_frame = bits_per_frame / pixel_count if bits_per_frame > 0 else 0.0
     min_group_frames, max_group_frames, group_limit_debug = resolve_group_frame_limits(cfg)
 
-    t0 = time.perf_counter()
-    block_scores_all = precompute_frame_block_scores(
-        score_maps,
-        patch=int(cfg.patch),
-        block_size=int(cfg.block_size),
-    )
-    timing["precompute_block_scores"] = elapsed_since(t0)
+    block_scores_all = []
+    if need_legacy_scores:
+        t0 = time.perf_counter()
+        block_scores_all = precompute_frame_block_scores(
+            score_maps,
+            patch=int(cfg.patch),
+            block_size=int(cfg.block_size),
+        )
+        timing["precompute_block_scores"] = elapsed_since(t0)
 
     readiness_threshold = float(cfg.readiness_sum_threshold)
     clamped_bpppf = float(bits_per_pixel_per_frame)
@@ -658,6 +675,16 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
     else:
         group_specs = build_fixed_groups(frame_ids=frame_ids, group_size=int(cfg.group_size))
     timing["build_groups"] = elapsed_since(t0)
+    motion_debug = None
+    if cfg.score_source == "bitcost_mv" or cfg.retain_ratio is not None:
+        t0 = time.perf_counter()
+        block_scores_all, motion_debug = motion_bitcost_block_scores(
+            bitcost_items, h1, w1, cfg.patch, cfg.block_size, meta.fps,
+            cfg.bitcost_grid, cfg.motion_weight if cfg.score_source == "bitcost_mv" else 0.0,
+            cfg.motion_compensate)
+        timing["motion_bitcost_scoring"] = elapsed_since(t0)
+    bitcost_items.clear()
+    budget_debug = None
 
     all_group_meta: List[Dict[str, Any]] = []
     all_keep_patch_masks: List[np.ndarray] = []
@@ -668,7 +695,7 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
 
     t0 = time.perf_counter()
     group_processing_timings: List[Dict[str, Any]] = []
-    for group_idx, spec in enumerate(group_specs):
+    for group_idx, spec in enumerate(group_specs if cfg.retain_ratio is None else []):
         t_group_start = time.perf_counter()
         start = int(spec.start)
         end = int(spec.end)
@@ -736,11 +763,29 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
         group_processing_timings.append({"group_idx": int(group_idx), "sec": elapsed_since(t_group_start)})
     timing["process_groups_make_canvases"] = elapsed_since(t0)
 
+    if cfg.retain_ratio is not None:
+        anchors = []
+        for spec in group_specs:
+            anchor = 0
+            if cfg.adaptive_anchor:
+                anchor, _ = _select_adaptive_anchor(
+                    list(score_maps[spec.start:spec.end]), all_good_masks[spec.start:spec.end],
+                    cfg.adaptive_anchor_w_center, cfg.adaptive_anchor_w_low_bc)
+            anchors.append(anchor)
+        images, patch_pos, src_pos, masks, all_group_meta, budget_debug = select_token_budget(
+            frames_bgr, frame_ids, block_scores_all, group_specs, cfg.patch, cfg.block_size,
+            cfg.images_per_group, cfg.retain_ratio, all_good_masks, anchors)
+        all_canvases.extend(images)
+        all_patch_pos.append(patch_pos)
+        all_src_pos.append(src_pos)
+        all_keep_patch_masks.append(masks)
+        timing["process_groups_make_canvases"] = elapsed_since(t0)
+
     if not all_canvases:
         raise RuntimeError("no canvases produced")
 
     t0 = time.perf_counter()
-    images_rgb_all = np.stack(all_canvases, axis=0).astype(np.uint8)
+    images_rgb_all = images if cfg.retain_ratio is not None else np.stack(all_canvases, axis=0).astype(np.uint8)
     timing["stack_canvases"] = elapsed_since(t0)
 
     canvas_files: List[str] = []
@@ -855,7 +900,9 @@ def run_bitcost_readiness(config: BitcostReadinessConfig) -> PipelineResult:
         "iframe_score_clip_mode": str(cfg.iframe_score_clip_mode),
         "iframe_score_clip_percentile": float(cfg.iframe_score_clip_percentile),
         "iframe_score_clip_debug": iframe_score_clip_debug,
-        "score_source": "bitcost",
+        "score_source": cfg.score_source,
+        "motion_scoring": motion_debug,
+        "token_budget": budget_debug,
         "decode_backend": "ffmpeg_native",
         "hb_wb": [int(hb), int(wb)],
         "S_full": int(s_full),

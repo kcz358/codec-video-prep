@@ -95,6 +95,10 @@ def run_preinfer(
     segment_guard_frames: int = 30,
     start: float | None = None,
     end: float | None = None,
+    score_source: str = "bitcost",
+    retain_ratio: float | None = None,
+    motion_weight: float = 0.5,
+    motion_compensate: str = "median",
 ) -> PreinferResult:
     """Run the optimized H.264/HEVC bitcost readiness preprocessing path."""
     config = PreinferConfig(
@@ -114,6 +118,10 @@ def run_preinfer(
         thread_type=thread_type,
         thread_count=thread_count,
         disable_target_only=disable_target_only,
+        score_source=score_source,
+        retain_ratio=retain_ratio,
+        motion_weight=motion_weight,
+        motion_compensate=motion_compensate,
         bitcost_grid=bitcost_grid,
         canvas_format=canvas_format,
         grouping_mode=grouping_mode,
@@ -164,6 +172,11 @@ def run_preinfer_config(config: PreinferConfig) -> PreinferResult:
         block_size=int(config.block_size),
         min_group_frames=int(config.min_group_frames),
         max_group_frames=int(config.max_group_frames),
+        score_source=os.environ.get("CODEC_VIDEO_PREP_SCORE_SOURCE", config.score_source),
+        retain_ratio=(float(os.environ["CODEC_VIDEO_PREP_RETAIN_RATIO"])
+                      if "CODEC_VIDEO_PREP_RETAIN_RATIO" in os.environ else config.retain_ratio),
+        motion_weight=float(config.motion_weight),
+        motion_compensate=str(config.motion_compensate),
         bitcost_grid=str(config.bitcost_grid),
         canvas_format=str(config.canvas_format),
         avoid_keyframes=bool(config.avoid_keyframes),
@@ -245,6 +258,11 @@ def run_preinfer_memory_config(config: PreinferConfig) -> InMemoryPreinferResult
         block_size=int(config.block_size),
         min_group_frames=int(config.min_group_frames),
         max_group_frames=int(config.max_group_frames),
+        score_source=os.environ.get("CODEC_VIDEO_PREP_SCORE_SOURCE", config.score_source),
+        retain_ratio=(float(os.environ["CODEC_VIDEO_PREP_RETAIN_RATIO"])
+                      if "CODEC_VIDEO_PREP_RETAIN_RATIO" in os.environ else config.retain_ratio),
+        motion_weight=float(config.motion_weight),
+        motion_compensate=str(config.motion_compensate),
         bitcost_grid=str(config.bitcost_grid),
         canvas_format=str(config.canvas_format),
         avoid_keyframes=bool(config.avoid_keyframes),
