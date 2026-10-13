@@ -4,13 +4,16 @@ This file handles the C++ extension build and FFmpeg library bundling.
 PEP 517 metadata is defined in pyproject.toml.
 """
 
+import os
+import shutil
 from pathlib import Path
 
 import numpy
 from setuptools import Extension, find_packages, setup
+from setuptools.command.build_py import build_py
 
 ROOT = Path(__file__).parent
-ffmpeg_root = ROOT / "build_ffmpeg_install"
+ffmpeg_root = Path(os.environ.get("CODEC_FFMPEG_ROOT", ROOT / "build_ffmpeg_install"))
 
 extra_link_args = [
     f"-L{ffmpeg_root / 'lib'}",
@@ -24,6 +27,17 @@ extra_link_args = [
     "-Wl,-rpath,$ORIGIN/libs",
     "-Wl,-Bsymbolic",
 ]
+
+class BuildPyWithFFmpeg(build_py):
+    def run(self):
+        super().run()
+        if "CODEC_FFMPEG_ROOT" in os.environ:
+            destination = Path(self.build_lib) / "codec_video_prep" / "libs"
+            destination.mkdir(parents=True, exist_ok=True)
+            for name in ("avcodec", "avformat", "avutil", "swscale", "swresample"):
+                for library in (ffmpeg_root / "lib").glob(f"lib{name}.so*"):
+                    shutil.copy2(library, destination / library.name)
+
 
 ext = Extension(
     "codec_video_prep.cv_reader_fast",
@@ -54,7 +68,7 @@ package_dir = {
 
 setup(
     name="codec-video-prep",
-    version="0.2.8",
+    version="0.2.9",
     description="Codec-aware video preprocessing for training and inference",
     python_requires=">=3.10",
     install_requires=[
@@ -77,5 +91,6 @@ setup(
         "codec_selector": [],
     },
     ext_modules=[ext],
+    cmdclass={"build_py": BuildPyWithFFmpeg},
     zip_safe=False,
 )
