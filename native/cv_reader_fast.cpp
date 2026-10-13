@@ -85,7 +85,17 @@ typedef struct CvrTargetBitcostCtx {
     int max_frame;
     const uint8_t *frame_bitmap;
     int tolerance;
+    int export_motion;
+    int64_t start_time;
+    AVRational frame_rate;
 } CvrTargetBitcostCtx;
+
+typedef struct CvrMotionMap {
+    uint32_t magic;
+    int32_t version, width, height, cell_size;
+    AVRational time_base;
+    float cells[];
+} CvrMotionMap;
 
 static const int32_t *h264_mb_costs_ptr(const H264MbBitCostMap *map) {
     return (const int32_t *)((const uint8_t *)map + sizeof(H264MbBitCostMap));
@@ -444,6 +454,29 @@ build_frame_dict(AVFrame *frame, int frame_count, AVCodecContext *dec_ctx,
         Py_DECREF(bitcost);
     }
 
+    const CvrTargetBitcostCtx *ctx = (const CvrTargetBitcostCtx *)dec_ctx->opaque;
+    if (ctx && ctx->magic == CVR_TARGET_BITCOST_MAGIC && ctx->export_motion) {
+        PyObject *motion = Py_None;
+        Py_INCREF(motion);
+        for (int i = 0; i < frame->nb_side_data; i++) {
+            AVFrameSideData *sd = frame->side_data[i];
+            if (sd->type != AV_FRAME_DATA_SEI_UNREGISTERED || sd->size < sizeof(CvrMotionMap))
+                continue;
+            const CvrMotionMap *map = (const CvrMotionMap *)sd->data;
+            if (map->magic != 0x43564d56U || map->version != 1 || map->width <= 0 || map->height <= 0)
+                continue;
+            size_t bytes = (size_t)map->width * map->height * 8 * sizeof(float);
+            if (sd->size < sizeof(*map) + bytes)
+                continue;
+            npy_intp dims[] = {map->height, map->width, 2, 4};
+            Py_DECREF(motion);
+            motion = make_numpy_copy(4, dims, NPY_FLOAT32, map->cells, bytes);
+            if (!motion) { Py_DECREF(item); return nullptr; }
+            break;
+        }
+        PyDict_SetItemString(item, "motion", motion);
+        Py_DECREF(motion);
+    }
     return item;
 }
 
@@ -566,6 +599,7 @@ read_video_fast(PyObject *self, PyObject *args, PyObject *kwargs)
 
     AVCodecContext *dec_ctx = avcodec_alloc_context3(dec);
     avcodec_parameters_to_context(dec_ctx, st->codecpar);
+    dec_ctx->pkt_timebase = st->time_base;
 
     AVDictionary *opts = nullptr;
     av_dict_set(&opts, "skip_loop_filter", "all", 0);
@@ -658,12 +692,13 @@ read_video_fast_selected(PyObject *self, PyObject *args, PyObject *kwargs)
     PyObject *keyframe_pts_obj = nullptr;
     int export_pixels = 0;
     int out_w = 0, out_h = 0;
-    static const char *kwlist[] = {"path", "frame_ids", "thread_count", "export_bitcost", "thread_type", "keyframe_pts", "export_pixels", "out_w", "out_h", nullptr};
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "sO|iisOiii",
+    int export_motion = 0;
+    static const char *kwlist[] = {"path", "frame_ids", "thread_count", "export_bitcost", "thread_type", "keyframe_pts", "export_pixels", "out_w", "out_h", "export_motion", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "sO|iisOiiii",
                                      (char **)kwlist,
                                      &path, &frame_ids_obj, &thread_count, &export_bitcost,
                                      &thread_type_str, &keyframe_pts_obj,
-                                     &export_pixels, &out_w, &out_h))
+                                     &export_pixels, &out_w, &out_h, &export_motion))
         return nullptr;
 
     std::unordered_map<int, int> wanted_counts;
@@ -755,6 +790,7 @@ read_video_fast_selected(PyObject *self, PyObject *args, PyObject *kwargs)
 
     AVCodecContext *dec_ctx = avcodec_alloc_context3(dec);
     avcodec_parameters_to_context(dec_ctx, st->codecpar);
+    dec_ctx->pkt_timebase = st->time_base;
 
     std::vector<uint8_t> wanted_bitmap;
     if (max_wanted >= 0) {
@@ -782,6 +818,9 @@ read_video_fast_selected(PyObject *self, PyObject *args, PyObject *kwargs)
     target_ctx.max_frame = max_wanted;
     target_ctx.frame_bitmap = wanted_bitmap.empty() ? nullptr : wanted_bitmap.data();
     target_ctx.tolerance = 1;
+    target_ctx.export_motion = export_motion;
+    target_ctx.start_time = st->start_time == AV_NOPTS_VALUE ? 0 : st->start_time;
+    target_ctx.frame_rate = av_guess_frame_rate(fmt_ctx, st, nullptr);
     dec_ctx->opaque = &target_ctx;
 
     AVDictionary *opts = nullptr;
@@ -1127,17 +1166,18 @@ read_video_fast_selected_segment(PyObject *self, PyObject *args, PyObject *kwarg
     int export_pixels = 0;
     int out_w = 0;
     int out_h = 0;
+    int export_motion = 0;
 
     static const char *kwlist[] = {
         "path", "frame_ids", "seek_frame", "end_frame",
         "thread_count", "export_bitcost", "thread_type",
-        "export_pixels", "out_w", "out_h", nullptr
+        "export_pixels", "out_w", "out_h", "export_motion", nullptr
     };
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "sOii|iisiii",
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "sOii|iisiiii",
                                      (char **)kwlist,
                                      &path, &frame_ids_obj, &seek_frame, &end_frame,
                                      &thread_count, &export_bitcost, &thread_type_str,
-                                     &export_pixels, &out_w, &out_h))
+                                     &export_pixels, &out_w, &out_h, &export_motion))
         return nullptr;
 
     std::unordered_map<int, int> wanted_counts;
@@ -1217,14 +1257,20 @@ read_video_fast_selected_segment(PyObject *self, PyObject *args, PyObject *kwarg
 
     AVCodecContext *dec_ctx = avcodec_alloc_context3(dec);
     avcodec_parameters_to_context(dec_ctx, st->codecpar);
+    dec_ctx->pkt_timebase = st->time_base;
 
     CvrTargetBitcostCtx target_ctx;
     memset(&target_ctx, 0, sizeof(target_ctx));
     target_ctx.magic = CVR_TARGET_BITCOST_MAGIC;
     target_ctx.enabled = 0;  /* Segment seek uses global PTS mapping; avoid local decoder frame-number pruning. */
     target_ctx.max_frame = max_wanted;
-    target_ctx.frame_bitmap = nullptr;
+    std::vector<uint8_t> motion_bitmap((size_t)max_wanted + 1, 0);
+    for (const auto &kv : wanted_counts) motion_bitmap[kv.first] = 1;
+    target_ctx.frame_bitmap = motion_bitmap.data();
     target_ctx.tolerance = 1;
+    target_ctx.export_motion = export_motion;
+    target_ctx.start_time = st->start_time == AV_NOPTS_VALUE ? 0 : st->start_time;
+    target_ctx.frame_rate = av_guess_frame_rate(fmt_ctx, st, nullptr);
     dec_ctx->opaque = &target_ctx;
 
     AVDictionary *opts = nullptr;

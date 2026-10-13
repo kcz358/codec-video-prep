@@ -35,6 +35,7 @@
 #include "cabac.h"
 #include "cabac_functions.h"
 #include "h264dec.h"
+#include "codec_motion.h"
 #include "h264data.h"
 #include "h264_mvpred.h"
 #include "mpegutils.h"
@@ -83,6 +84,8 @@ static int h264_bitcost_enabled_for_current_frame(const H264Context *h)
     ctx = (const CvrTargetBitcostCtx *)h->avctx->opaque;
     if (ctx->magic != CVR_TARGET_BITCOST_MAGIC)
         return 1;
+    if (((const CvrMotionContext *)ctx)->export_motion && h->cur_pic_ptr)
+        return cvr_motion_requested(h->avctx, h->cur_pic_ptr->f);
     if (!ctx->enabled)
         return 1;
     if (!ctx->frame_bitmap || ctx->max_frame < 0)
