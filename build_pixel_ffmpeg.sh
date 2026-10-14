@@ -22,9 +22,12 @@ cp "$PATCHDIR"/hevc_refs.c libavcodec/
 cp "$PATCHDIR"/vp9.c libavcodec/
 cp "$PATCHDIR"/vp9shared.h libavcodec/
 cp "$PATCHDIR"/vp9dec.h libavcodec/
+cp "$PATCHDIR"/codec_motion.h libavcodec/
 
 # Apply header/struct patch for bitcost_buf (H.264 only; HEVC structs are in hevcdec.h)
 patch -p1 < "$PATCHDIR/h264_bitcost_only.patch"
+patch -p1 < "$PATCHDIR/motion_export.patch"
+patch -p1 < "$PATCHDIR/gcc13_mathops.patch"
 
 ./configure   --prefix="$INSTALL"   --enable-shared   --disable-static   --disable-programs   --disable-doc   --disable-debug   --enable-avcodec   --enable-avformat   --enable-avutil   --enable-swresample   --enable-swscale   --enable-protocol=file   --enable-demuxer=mov   --enable-demuxer=matroska   --enable-demuxer=h264   --enable-demuxer=hevc   --enable-parser=h264   --enable-parser=hevc   --enable-decoder=h264   --enable-decoder=hevc   --enable-decoder=vp9
 

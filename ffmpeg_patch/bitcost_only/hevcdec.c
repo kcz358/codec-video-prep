@@ -48,6 +48,7 @@
 #include "hevc_data.h"
 #include "hevc_parse.h"
 #include "hevcdec.h"
+#include "codec_motion.h"
 #include "hwconfig.h"
 #include "internal.h"
 #include "profiles.h"
@@ -2247,6 +2248,19 @@ static void hls_prediction_unit(HEVCContext *s, int x0, int y0,
             tab_mvf[(y_pu + j) * min_pu_width + x_pu + i] = current_mv;
 
     hevc_subcost_add_range(s, bits_before_pu, x0, y0, nPbW, nPbH);
+    if (cvr_motion_map(s->frame)) {
+        int list;
+        for (list = 0; list < 2; list++) {
+            HEVCFrame *reference;
+            if (!(current_mv.pred_flag & (1 << list)))
+                continue;
+            reference = refPicList[list].ref[current_mv.ref_idx[list]];
+            cvr_motion_store(s->avctx, s->frame, x0, y0, nPbW, nPbH, list,
+                             current_mv.mv[list].x / 4.0f, current_mv.mv[list].y / 4.0f,
+                             reference ? reference->frame : NULL);
+        }
+    }
+
 
     if (hevc_skip_recon(s))
         return;
@@ -3409,6 +3423,9 @@ static int hevc_frame_start(HEVCContext *s)
         lc->end_of_tiles_x = s->ps.pps->column_width[0] << s->ps.sps->log2_ctb_size;
 
     ret = ff_hevc_set_new_ref(s, &s->frame, s->poc);
+    if (ret < 0)
+        goto fail;
+    ret = cvr_motion_init(s->avctx, s->frame);
     if (ret < 0)
         goto fail;
 

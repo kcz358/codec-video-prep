@@ -51,3 +51,7 @@ class PreinferConfig:
     parallel_segments: int = 0
     threads_per_segment: int = 4
     segment_guard_frames: int = 30
+    score_source: str = "bitcost"
+    retain_ratio: float | None = None
+    motion_weight: float = 0.5
+    motion_compensate: str = "median"

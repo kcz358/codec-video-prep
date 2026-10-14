@@ -90,8 +90,8 @@ def _split_frame_ids_for_segments(frame_ids: List[int], segments: int) -> List[L
     return out
 
 
-def _cv_reader_segment_worker(args: Tuple[str, List[int], int, int, int, str, int, int, int]) -> Tuple[int, List[Dict[str, Any]]]:
-    video_path, part_ids, seek_frame, end_frame, thread_count, thread_type, export_pixels, out_w, out_h = args
+def _cv_reader_segment_worker(args: Tuple[str, List[int], int, int, int, str, int, int, int, int]) -> Tuple[int, List[Dict[str, Any]]]:
+    video_path, part_ids, seek_frame, end_frame, thread_count, thread_type, export_pixels, out_w, out_h, export_motion = args
     try:
         from cv_reader_fast import read_video_fast_selected_segment
     except ImportError:
@@ -108,6 +108,7 @@ def _cv_reader_segment_worker(args: Tuple[str, List[int], int, int, int, str, in
             export_pixels=int(export_pixels),
             out_w=int(out_w),
             out_h=int(out_h),
+            export_motion=int(export_motion),
         )
     except Exception:
         from compressed_video_preinfer.cv_reader_fast import read_video_fast_selected_segment
@@ -122,6 +123,7 @@ def _cv_reader_segment_worker(args: Tuple[str, List[int], int, int, int, str, in
             export_pixels=int(export_pixels),
             out_w=int(out_w),
             out_h=int(out_h),
+            export_motion=int(export_motion),
         )
     return int(part_ids[0] if part_ids else -1), list(items)
 
@@ -136,6 +138,7 @@ def _fetch_bitcost_parallel_segments(
     export_pixels: int = 0,
     out_w: int = 0,
     out_h: int = 0,
+    export_motion: int = 0,
 ) -> List[Dict[str, Any]]:
     if _read_video_fast_selected_segment is None:
         raise RuntimeError("cv_reader_fast segment seek API is not available")
@@ -151,7 +154,7 @@ def _fetch_bitcost_parallel_segments(
         jobs.append((
             str(video_path), part, seek_frame, end_frame,
             int(thread_count), str(thread_type),
-            int(export_pixels), int(out_w), int(out_h),
+            int(export_pixels), int(out_w), int(out_h), int(export_motion),
         ))
 
     results: List[Tuple[int, List[Dict[str, Any]]]] = []
@@ -208,6 +211,7 @@ def cv_reader_fetch_bitcost(
     parallel_segments: int = 0,
     threads_per_segment: int = 4,
     segment_guard_frames: int = 30,
+    export_motion: int = 0,
 ) -> list[dict]:
     """Fetch bit-cost maps aligned with frame_ids using cv_reader_fast."""
     frame_ids = [int(x) for x in frame_ids]
@@ -250,6 +254,7 @@ def cv_reader_fetch_bitcost(
                 export_pixels=int(export_pixels),
                 out_w=int(out_w),
                 out_h=int(out_h),
+                export_motion=int(export_motion),
             )
         except Exception as exc:
             print(f"[warn] parallel cv_reader segment seek failed, fallback to serial: {exc}")
@@ -264,6 +269,7 @@ def cv_reader_fetch_bitcost(
             export_pixels=export_pixels,
             out_w=out_w,
             out_h=out_h,
+            export_motion=int(export_motion),
         )
 
     lookup = {int(f["frame_idx"]): f for f in all_frames}
@@ -283,6 +289,9 @@ def cv_reader_fetch_bitcost(
                     item["mb_bit_cost"] = np.asarray(bc["mb_bit_cost"])
                 if "ctu_bit_cost" in wanted_keys and "ctu_bit_cost" in bc:
                     item["ctu_bit_cost"] = np.asarray(bc["ctu_bit_cost"])
+            if export_motion:
+                item["motion"] = fr.get("motion")
+                item["source_hw"] = (fr["height"], fr["width"])
             if "pict_type" in fr:
                 item["pict_type"] = fr["pict_type"]
             if export_pixels and "pixels" in fr:

@@ -93,6 +93,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="FFmpeg threads per segment worker")
     ap.add_argument("--segment_guard_frames", type=int, default=30,
                     help="Extra frames before/after each segment for seek accuracy")
+    ap.add_argument("--score_source", choices=["bitcost", "bitcost_mv"], default="bitcost")
+    ap.add_argument("--retain_ratio", type=float, default=None)
+    ap.add_argument("--motion_weight", type=float, default=0.5)
+    ap.add_argument("--motion_compensate", choices=["none", "median"], default="median")
     return ap
 
 

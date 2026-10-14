@@ -130,9 +130,27 @@ class BitcostReadinessConfig:
 
     extra: Dict[str, Any] = field(default_factory=dict)
 
+    score_source: str = "bitcost"
+    retain_ratio: float | None = None
+    motion_weight: float = 0.5
+    motion_compensate: str = "median"
+
     def normalized(self) -> "BitcostReadinessConfig":
         self.frame_sampling_mode = str(self.frame_sampling_mode).lower().strip()
         self.grouping_mode = str(self.grouping_mode).lower().strip()
+        self.score_source = str(self.score_source).lower().strip()
+        if self.score_source not in {"bitcost", "bitcost_mv"}:
+            raise ValueError("score_source must be bitcost or bitcost_mv")
+        if self.retain_ratio is not None and not 0 < float(self.retain_ratio) <= 1:
+            raise ValueError("retain_ratio must be in (0, 1]")
+        if not 0 <= float(self.motion_weight) <= 1:
+            raise ValueError("motion_weight must be in [0, 1]")
+        if self.motion_compensate not in {"none", "median"}:
+            raise ValueError("motion_compensate must be none or median")
+        if self.retain_ratio is not None and self.target_canvas:
+            raise ValueError("retain_ratio and target_canvas are mutually exclusive")
+        if self.images_per_group < 1:
+            raise ValueError("images_per_group must be positive")
         self.bitcost_grid = str(self.bitcost_grid).lower().strip()
         self.frame_score_norm_mode = str(self.frame_score_norm_mode).lower().strip()
         self.iframe_score_clip_mode = str(self.iframe_score_clip_mode).lower().strip()
