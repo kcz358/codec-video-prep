@@ -7,7 +7,10 @@ PY_TAGS="${PY_TAGS:-cp310-cp310 cp311-cp311 cp312-cp312 cp313-cp313}"
 MANYLINUX_IMAGE="${MANYLINUX_IMAGE:-quay.io/pypa/manylinux2014_aarch64:latest}"
 FFMPEG_BUILD_SCRIPT="${FFMPEG_BUILD_SCRIPT:-build_pixel_ffmpeg.sh}"
 
-rm -rf "$OUT"
+if [[ -e "$OUT" ]]; then
+  echo "Output already exists: $OUT; use a new wheelhouse path" >&2
+  exit 1
+fi
 mkdir -p "$OUT"
 
 first=1

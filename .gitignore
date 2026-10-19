@@ -71,6 +71,7 @@ venv.bak/
 
 # Project-specific
 build_ffmpeg_install/
+build_dependencies/
 wheelhouse/
 wheelhouse_*/
 src/codec_video_prep/libs/

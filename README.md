@@ -1,5 +1,161 @@
 # codec-video-prep (v0.2.9)
 
+## Full-coverage codec merging
+
+This path uniformly samples source frames, re-encodes them as lossless RGB HEVC
+without B frames, initializes complete32×32 blocks, then merges adjacent
+same-frame regions using GOP-wide lowest summed bitcost first.
+Every region becomes one 32×32 RGB tile; no frame or spatial region is dropped.
+The default `metadata_source="encoder"` exports final CU, motion/reference and
+spatial CABAC bitcost during the same x265 encode. Merging uses bitcost alone,
+without motion matching or RGB prediction-error checks. It retains a bounded source
+RGB chunk plus delayed encoder frames and one GOP, then reuses those pixels
+for merging; it writes no prepared video and performs no second decode.
+
+```python
+from codec_video_prep import CodecMergeConfig, iter_codec_merge
+
+config = CodecMergeConfig(
+    num_sampled_frames=1024,
+    max_pixels=360448,
+    encoder_preset="fast",
+    thread_count=1,
+    encoder_threads=4,
+    encoder_frame_threads=4,
+    encoder_wpp=True,
+    max_region_size=256,
+    merge_workers=1,
+    metadata_source="encoder",
+)
+for gop in iter_codec_merge("/path/to/video.mp4", config):
+    tiles = gop.tiles_rgb               # uint8 [tokens, 32, 32, 3], RGB
+    regions = gop.regions               # [tokens, 5]: sample index, y, x, h, w
+    source_ids = gop.frame_ids          # original source frame indices
+    timestamps = gop.frame_timestamps   # source IDs / source FPS, seconds
+    offsets = gop.frame_tile_offsets    # slice tiles belonging to each frame
+```
+
+The merge results also provide the original canvas contract: `canvases_rgb`
+contains RGB canvases at the prepared frame resolution, `src_patch_positions`
+contains one `(source_frame_id, h, w)` entry per raster-ordered16×16 canvas
+slot, and `summary` includes `hb_wb`, source `fps`, and `group_specs`.
+Canvas arrays are packed lazily and cached. `images_per_group=2` pads each GOP's
+canvas count to a multiple of two; unused slots are black with positions `-1`.
+No populated tile is truncated or duplicated to meet this packing multiple.
+`CodecMergeConfig(return_full_frames=True)` additionally returns
+`full_frames_rgb[F,H,W,3]`: resized source RGB before pooling, suitable for
+reconstruction targets. It reuses encoder-held pixels without another decode.
+The default is false; iterator users retain only one GOP of target pixels.
+
+Each pooled tile's four16×16 patches form a2×2 layout centered on its original
+region. For a region `(y,x,h,w)`, its patch-grid anchor is
+`((y+h/2)//16-1, (x+w/2)//16-1)`, with local2×2 offsets added. Unpooled32×32
+regions retain their original patch coordinates. Consumers must preserve each
+tile's2×2 identity rather than infer it from even/odd source coordinates.
+`src_region_indices` maps each raster-ordered32×32 canvas slot to `regions`;
+padding is `-1`. Region sizes are needed only when expanding a pooled latent
+back over its original area for reconstruction.
+
+Existing in-memory callers can select merging with the same result fields:
+
+```python
+from codec_video_prep import run_preinfer_memory
+
+result = run_preinfer_memory("/path/to/video.mp4", merge_config=config,
+    frame_sampling_mode="uniform_count", num_sampled_frames=1024,
+    patch=16, block_size=2, start=10.0, end=60.0)
+canvases = result.canvases_rgb
+positions = result.src_patch_positions
+regions = result.regions
+```
+
+Without `merge_config`, `run_preinfer_memory` retains its original selection
+behavior. Merge sampling accepts the existing frame sampling and clip bounds;
+encoder and merging settings belong to `CodecMergeConfig`. Selection-only
+arguments such as `retain_ratio` and `score_source` are rejected in merge mode.
+
+`run_codec_merge_memory(video, config)` collects the same results into one
+array and includes `gop_frame_offsets`. Prefer the iterator for long videos.
+Both APIs accept optional sorted unique `frame_ids` to reuse an existing
+sampler. `iter_encoded_gops(video, sample_fps, config, source_frame_ids,
+source_fps)` processes a previously prepared HEVC file without re-encoding.
+Encoded input must use a constant frame rate, closed GOPs, no B frames, and
+dimensions aligned to32. Set the encoder time base explicitly for low FPS.
+
+The minimum GOP token count is `ceil(video_packet_bits / (32*32*24))`.
+This caps token reduction at the measured RGB byte compression ratio. It is
+a numerical budget convention, not an equivalence of bits and visual tokens.
+Geometric limits and protected I frames can prevent reaching the budget.
+Bitcost merges have no pixel-distortion threshold.
+
+Defaults preserve the experimental `medium`, lossless, ref3, adaptive scenecut,
+keyint64/min-keyint8 policy. `fast` reduces encode time but can increase packet
+bits and final token counts. `encoder_threads`, `encoder_frame_threads` and
+`encoder_wpp` configure x265 independently of source decoder `thread_count`.
+Unset encoder counts inherit `thread_count`; WPP defaults off.
+
+Set `encoder_merge_prefetch=1` to encode and decode upcoming GOPs on a
+background thread while the calling thread merges the current GOP. Zero
+preserves serial execution. Results retain their original order; the queue
+is bounded by this GOP count, with one additional GOP possibly held by the
+producer. This works inside PyTorch DataLoader daemon workers without
+spawning child processes or copying RGB through IPC. Keep `merge_workers=1`
+for encoder metadata. Larger queues retain more RGB and metadata in memory.
+
+The iterator prints one aggregate `[timing]` line per video with rank and
+worker PID. `total` sums iterator advances, excluding time the consumer holds
+results; encoding and merging stage times can overlap with prefetch enabled.
+Lazy canvas construction records `canvas_build` in the same summary. Early
+iterator closure reports only consumed GOPs with `complete=0`.
+
+Encoder metadata requires patched x265 libraries bundled in the wheel.
+`build_dependencies/ffmpeg` and `build_dependencies/x265` hold the local
+installed headers and libraries; these build artifacts are ignored by Git.
+Changing only Python/C++ bindings can reuse them without rebuilding codecs:
+
+```bash
+CODEC_BUILD_PYTHON=/path/to/python bash scripts/build_codec_merge_wheel.sh /path/to/new-wheelhouse
+```
+
+The build script defaults to `wheelhouse/` and removes its temporary objects
+after building. It refuses to overwrite an existing wheel. FFmpeg and x265
+build scripts default to `build_dependencies/ffmpeg` and `build_dependencies/x265`,
+reuse complete installations, and remove temporary source/object directories.
+To rebuild after changing codec patches, select a new installation directory
+with `CODEC_FFMPEG_ROOT` or `CODEC_X265_ROOT`. `CODEC_FFMPEG_ROOT` also
+accepts an explicit patched FFmpeg installation. These dependencies are
+platform-specific; compile them again when changing architecture/platform.
+
+Use `merge_workers=1` with encoder streaming; PyTorch DataLoader workers can
+process different videos concurrently. Decoding remains necessary for source
+pixels. The encoder metadata path reports `encoded_decode=0` and exports GOP
+results as encoding proceeds. The RGB chunk bound is `decode_chunk_frames`;
+encoder lookahead and the current GOP add a bounded number of retained frames.
+
+The exported bitcost measures final arithmetic coding state, rather than the
+old decoder's byte-granularity consumption. It is not a rate-distortion search
+estimate. Small spatial attribution differences can change greedy merge
+boundaries. The token floor uses actual emitted Annex-B NAL bytes, including
+in-band parameter headers, rather than an estimate. This can produce slightly
+more tokens than the old MP4 packet accounting.
+
+Set `metadata_source="decoder"` for the comparison path that writes a temporary
+HEVC file, decodes codec metadata, and then merges GOPs. This path supports
+`merge_workers>1` through a bounded CPU process pool; inside a DataLoader worker,
+use `merge_workers=1`. For WPP input, keep metadata extraction at
+`thread_count=1` because the patched decoder's slice threading changes CABAC
+boundary attribution. `encode_sampled_video` keeps an explicit encoded artifact;
+`iter_encoded_gops` uses decoder metadata on already prepared videos.
+
+Benchmark the complete path without visualization overhead:
+
+```bash
+python scripts/benchmark_codec_merge.py --video /path/to/video.mp4 \
+  --output /path/to/new-results --frames 1024 2048 \
+  --preset fast --threads 1 --encoder-threads 4 \
+  --encoder-frame-threads 4 --encoder-wpp --merge-workers 1
+```
+
 ## In-memory API
 
 Use `run_preinfer_memory` to return NumPy arrays without creating canvas images,
@@ -519,3 +675,43 @@ additional `motion` float32 array of shape `[grid_h, grid_w, 2, 4]`, whose last
 axis is `[dx_pixels, dy_pixels, signed_dt_seconds, valid]`. Intra frames have
 zero valid references. This is codec prediction motion, not ground-truth object
 motion. The array is returned only when requested.
+
+## Bitcost-driven GOP patch budget
+
+`allocate_bitcost_patches(regions, bitcosts, payload_bits)` accepts the complete
+frame partitions, native HEVC 4x4 sub-bitcost maps, and the actual video
+packet payload bits for one GOP. It merges adjacent same-frame regions sharing
+a full edge, prioritizing the lowest summed codec bits per saved token across
+the GOP. Old regions are never split. Every region still produces one 32x32
+RGB tile; each side is capped at256 by default.
+
+The token floor is `ceil(payload_bits / (32*32*24))`, with at least one region
+per frame. Thus token reduction cannot exceed codec byte reduction relative to
+raw RGB24 for the identical frames. If the input partition already exceeds
+this compression ceiling, the API raises an error; it never silently splits
+the old regions. Geometry may prevent reaching the target. The floor is a
+numerical budget convention, not a guarantee of equal information or quality.
+
+HEVC sub-bitcost values spatially attribute CABAC stream consumption; they are
+not independent encoded bits per pixel. Small negative values can arise from
+CTU accounting corrections. Candidate sums are clamped at zero; the budget
+uses actual packet bits, including video headers, rather than map sums.
+
+Merges use bitcost alone; no pixel distortion threshold is applied.
+The codec merge pipeline excludes I frames, preserving
+all of their 32x32 tiles. The allocator also accepts `protected_frames` as
+zero-based indices into its input frame list. Protected frames may prevent
+reaching the token target; `target_reached` reports this without merging them.
+
+Render the final merged regions and pooled RGB reconstruction:
+
+```bash
+python scripts/visualize_codec_merge.py --video /path/to/video.mp4 \
+  --output /path/to/new-preview --frames 1024
+```
+
+The selection movie overlays every retained region on the sampled source RGB.
+The reconstruction movie places each 32x32 pooled tile back into its original
+region using nearest-neighbor expansion. It measures the information retained
+by pixel pooling; no learned decoder runs in this preview. Full sampled-frame
+coverage and the GOP codec-byte ceiling are checked before rendering.

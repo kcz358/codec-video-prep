@@ -1,44 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-IMAGE="${MANYLINUX_IMAGE:-quay.io/pypa/manylinux2014_x86_64:latest}"
-PY_TAG="${PY_TAG:-cp310-cp310}"
-PIP_INDEX_URL="${PIP_INDEX_URL:-}"
-PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST:-}"
-REUSE_FFMPEG="${REUSE_FFMPEG:-0}"
-
-DOCKER_ENV=()
-if [[ -n "$PIP_INDEX_URL" ]]; then
-  DOCKER_ENV+=("-e" "PIP_INDEX_URL=$PIP_INDEX_URL")
-fi
-if [[ -n "$PIP_TRUSTED_HOST" ]]; then
-  DOCKER_ENV+=("-e" "PIP_TRUSTED_HOST=$PIP_TRUSTED_HOST")
-fi
-DOCKER_ENV+=("-e" "REUSE_FFMPEG=$REUSE_FFMPEG")
-FFMPEG_BUILD_SCRIPT="${FFMPEG_BUILD_SCRIPT:-build_pixel_ffmpeg.sh}"
-DOCKER_ENV+=("-e" "FFMPEG_BUILD_SCRIPT=$FFMPEG_BUILD_SCRIPT")
-
+codec_project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+codec_image="${MANYLINUX_IMAGE:-quay.io/pypa/manylinux2014_x86_64:latest}"
+codec_python_tag="${PY_TAG:-cp310-cp310}"
+codec_ffmpeg_script="${FFMPEG_BUILD_SCRIPT:-build_pixel_ffmpeg.sh}"
 docker run --rm \
-  "${DOCKER_ENV[@]}" \
-  -v "$ROOT:/io" \
-  "$IMAGE" \
-  bash -lc "
+  -e "PY_TAG=$codec_python_tag" \
+  -e "FFMPEG_BUILD_SCRIPT=$codec_ffmpeg_script" \
+  -e "PIP_INDEX_URL=${PIP_INDEX_URL:-}" \
+  -e "PIP_TRUSTED_HOST=${PIP_TRUSTED_HOST:-}" \
+  -v "$codec_project_root:/io" "$codec_image" bash -lc '
     set -euo pipefail
     cd /io
-    rm -rf dist wheelhouse codec_video_prep.egg-info compressed_video_preinfer.egg-info
-    if [[ \"\${REUSE_FFMPEG:-0}\" != \"1\" ]]; then
-      rm -rf build build_ffmpeg_install src/codec_video_prep/libs
-    fi
-    /opt/python/$PY_TAG/bin/python -m pip install -U pip setuptools wheel build numpy
-    if [[ \"\${REUSE_FFMPEG:-0}\" == \"1\" && -d build_ffmpeg_install/lib && -d src/codec_video_prep/libs ]]; then
-      echo 'Reusing existing patched FFmpeg build.'
-    else
-      bash "$FFMPEG_BUILD_SCRIPT"
-    fi
-    /opt/python/$PY_TAG/bin/python -m build --wheel
-    LD_LIBRARY_PATH=/io/build_ffmpeg_install/lib:/io/src/codec_video_prep/libs \
-      auditwheel repair -w wheelhouse dist/*.whl
-    auditwheel show wheelhouse/*.whl
-    ls -lh wheelhouse
-  "
+    export CODEC_BUILD_PYTHON="/opt/python/$PY_TAG/bin/python"
+    export CODEC_FFMPEG_ROOT="/io/build_dependencies/manylinux-$(uname -m)/ffmpeg"
+    export CODEC_X265_ROOT="/io/build_dependencies/manylinux-$(uname -m)/x265"
+    "$CODEC_BUILD_PYTHON" -m pip install -U pip setuptools wheel numpy cmake
+    bash "$FFMPEG_BUILD_SCRIPT"
+    bash scripts/build_export_x265.sh
+    codec_stage="$(mktemp -d -t codec-manylinux-XXXXXXXX)"
+    trap '\''rm -rf -- "$codec_stage"'\'' EXIT
+    bash scripts/build_codec_merge_wheel.sh "$codec_stage/raw"
+    LD_LIBRARY_PATH="$CODEC_FFMPEG_ROOT/lib:$CODEC_X265_ROOT/lib" \
+      auditwheel repair -w "$codec_stage/repaired" "$codec_stage"/raw/*.whl
+    mkdir -p wheelhouse
+    for codec_wheel in "$codec_stage"/repaired/*.whl; do
+      codec_destination="wheelhouse/$(basename -- "$codec_wheel")"
+      if [[ -e "$codec_destination" ]]; then
+        echo "Wheel already exists: $codec_destination" >&2
+        exit 1
+      fi
+      cp "$codec_wheel" "$codec_destination"
+      auditwheel show "$codec_destination"
+    done
+  '

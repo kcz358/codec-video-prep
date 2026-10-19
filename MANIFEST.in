@@ -4,3 +4,11 @@ recursive-include ffmpeg_patch *
 include ffmpeg/ffmpeg-snapshot.tar.bz2
 include scripts/build_patched_ffmpeg.sh
 include build_pixel_ffmpeg.sh
+
+include native/x265_encoder.cpp
+recursive-include x265_patch *
+
+include scripts/build_codec_merge_wheel.sh
+include scripts/build_export_x265.sh
+include scripts/benchmark_codec_merge.py
+include scripts/visualize_codec_merge.py

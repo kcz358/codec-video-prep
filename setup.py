@@ -13,7 +13,7 @@ from setuptools import Extension, find_packages, setup
 from setuptools.command.build_py import build_py
 
 ROOT = Path(__file__).parent
-ffmpeg_root = Path(os.environ.get("CODEC_FFMPEG_ROOT", ROOT / "build_ffmpeg_install"))
+ffmpeg_root = Path(os.environ.get("CODEC_FFMPEG_ROOT", ROOT / "build_dependencies" / "ffmpeg"))
 
 extra_link_args = [
     f"-L{ffmpeg_root / 'lib'}",
@@ -31,7 +31,12 @@ extra_link_args = [
 class BuildPyWithFFmpeg(build_py):
     def run(self):
         super().run()
-        if "CODEC_FFMPEG_ROOT" in os.environ:
+        if x265_root:
+            destination = Path(self.build_lib) / "codec_video_prep" / "libs"
+            destination.mkdir(parents=True, exist_ok=True)
+            for library in (Path(x265_root)/"lib").glob("libx265.so*"):
+                shutil.copy2(library, destination/library.name)
+        if (ffmpeg_root / "lib").is_dir():
             destination = Path(self.build_lib) / "codec_video_prep" / "libs"
             destination.mkdir(parents=True, exist_ok=True)
             for name in ("avcodec", "avformat", "avutil", "swscale", "swresample"):
@@ -52,6 +57,18 @@ ext = Extension(
     extra_compile_args=["-std=c++11", "-O3"],
     extra_link_args=extra_link_args,
 )
+
+extensions = [ext]
+x265_default = ROOT / "build_dependencies" / "x265"
+x265_root = os.environ.get("CODEC_X265_ROOT", str(x265_default) if x265_default.exists() else None)
+if x265_root:
+    extensions.append(Extension(
+        "codec_video_prep.x265_encoder", sources=["native/x265_encoder.cpp"],
+        include_dirs=[str(Path(x265_root)/"include"), numpy.get_include(), str(ROOT/"x265_patch")],
+        language="c++", extra_compile_args=["-std=c++11", "-O3"],
+        extra_link_args=[f"-L{Path(x265_root)/'lib'}", "-lx265", "-Wl,--disable-new-dtags",
+                         "-Wl,-rpath,$ORIGIN/libs", "-Wl,-Bsymbolic"],
+    ))
 
 # Packages from src/ (codec_video_prep, compressed_video_preinfer)
 src_packages = find_packages("src")
@@ -90,7 +107,7 @@ setup(
         "codec_video_prep": ["libs/*.so*"],
         "codec_selector": [],
     },
-    ext_modules=[ext],
+    ext_modules=extensions,
     cmdclass={"build_py": BuildPyWithFFmpeg},
     zip_safe=False,
 )

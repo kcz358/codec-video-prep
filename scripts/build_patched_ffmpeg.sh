@@ -2,11 +2,17 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="$ROOT/build/ffmpeg"
-INSTALL="$ROOT/build_ffmpeg_install"
-
-rm -rf "$BUILD" "$INSTALL"
-mkdir -p "$BUILD"
+INSTALL="${CODEC_FFMPEG_ROOT:-$ROOT/build_dependencies/ffmpeg_full_skip}"
+if [[ -d "$INSTALL/include" && -d "$INSTALL/lib" ]]; then
+    echo "Reusing patched FFmpeg: $INSTALL"
+    exit 0
+fi
+if [[ -e "$INSTALL" ]]; then
+    echo "Incomplete FFmpeg installation: $INSTALL; use a new CODEC_FFMPEG_ROOT" >&2
+    exit 1
+fi
+BUILD="$(mktemp -d -t codec-ffmpeg-XXXXXXXX)"
+trap 'rm -rf -- "$BUILD"' EXIT
 
 tar xf "$ROOT/ffmpeg/ffmpeg-snapshot.tar.bz2" -C "$BUILD" --strip-components=1
 
@@ -38,15 +44,6 @@ cd "$BUILD"
   --enable-decoder=h264 \
   --enable-decoder=hevc
 
-NPROC=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+NPROC="${CODEC_BUILD_JOBS:-8}"
 make -j"$NPROC"
 make install
-
-mkdir -p "$ROOT/src/codec_video_prep/libs"
-rm -f "$ROOT/src/codec_video_prep/libs/"* 2>/dev/null || true
-
-cp "$INSTALL"/lib/libavcodec.so* "$ROOT/src/codec_video_prep/libs/"
-cp "$INSTALL"/lib/libavformat.so* "$ROOT/src/codec_video_prep/libs/"
-cp "$INSTALL"/lib/libavutil.so* "$ROOT/src/codec_video_prep/libs/"
-cp "$INSTALL"/lib/libswresample.so* "$ROOT/src/codec_video_prep/libs/"
-cp "$INSTALL"/lib/libswscale.so* "$ROOT/src/codec_video_prep/libs/"

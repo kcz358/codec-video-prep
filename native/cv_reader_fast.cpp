@@ -97,6 +97,12 @@ typedef struct CvrMotionMap {
     float cells[];
 } CvrMotionMap;
 
+typedef struct CvrCodingMap {
+    uint32_t magic;
+    int32_t version, width, height, cell_size;
+    int32_t cells[];
+} CvrCodingMap;
+
 static const int32_t *h264_mb_costs_ptr(const H264MbBitCostMap *map) {
     return (const int32_t *)((const uint8_t *)map + sizeof(H264MbBitCostMap));
 }
@@ -440,6 +446,9 @@ build_frame_dict(AVFrame *frame, int frame_count, AVCodecContext *dec_ctx,
 
     PyDict_SetItemString(item, "width",  PyLong_FromLong(frame->width));
     PyDict_SetItemString(item, "height", PyLong_FromLong(frame->height));
+    PyObject *packet_size = PyLong_FromLong(frame->pkt_size);
+    PyDict_SetItemString(item, "packet_size", packet_size);
+    Py_DECREF(packet_size);
 
     const char *codec_name = dec_ctx->codec ? dec_ctx->codec->name : "unknown";
     PyDict_SetItemString(item, "codec_name", PyUnicode_FromString(codec_name));
@@ -476,6 +485,27 @@ build_frame_dict(AVFrame *frame, int frame_count, AVCodecContext *dec_ctx,
         }
         PyDict_SetItemString(item, "motion", motion);
         Py_DECREF(motion);
+        PyObject *coding = Py_None;
+        Py_INCREF(coding);
+        for (int i = 0; i < frame->nb_side_data; i++) {
+            AVFrameSideData *sd = frame->side_data[i];
+            if (sd->type != AV_FRAME_DATA_SEI_UNREGISTERED || sd->size < sizeof(CvrCodingMap))
+                continue;
+            const CvrCodingMap *map = (const CvrCodingMap *)sd->data;
+            if (map->magic != 0x43564355U || map->version != 1 ||
+                map->width <= 0 || map->height <= 0 || map->cell_size != 8)
+                continue;
+            size_t bytes = (size_t)map->width * map->height * 5 * sizeof(int32_t);
+            if (sd->size < sizeof(*map) + bytes)
+                continue;
+            npy_intp dims[] = {map->height, map->width, 5};
+            Py_DECREF(coding);
+            coding = make_numpy_copy(3, dims, NPY_INT32, map->cells, bytes);
+            if (!coding) { Py_DECREF(item); return nullptr; }
+            break;
+        }
+        PyDict_SetItemString(item, "coding_units", coding);
+        Py_DECREF(coding);
     }
     return item;
 }
@@ -497,47 +527,37 @@ frame_idx_from_pts_or_count(AVFrame *frame, int fallback_count, AVRational st_ti
 /* ------------------------------------------------------------------ */
 /* Convert AVFrame YUV -> BGR numpy array                              */
 /* ------------------------------------------------------------------ */
+struct PixelConverter {
+    SwsContext *context = nullptr;
+    ~PixelConverter() { sws_freeContext(context); }
+};
+
 static PyObject *
-convert_frame_to_bgr(AVFrame *frame, int out_w, int out_h)
+convert_frame_to_bgr(AVFrame *frame, int out_w, int out_h, PixelConverter &converter)
 {
     int dst_w = out_w > 0 ? out_w : frame->width;
     int dst_h = out_h > 0 ? out_h : frame->height;
 
-    struct SwsContext *sws_ctx = sws_getContext(
+    converter.context = sws_getCachedContext(converter.context,
         frame->width, frame->height, (AVPixelFormat)frame->format,
         dst_w, dst_h, AV_PIX_FMT_BGR24,
         SWS_AREA, nullptr, nullptr, nullptr);
 
-    if (!sws_ctx) {
+    if (!converter.context) {
         PyErr_SetString(PyExc_RuntimeError, "sws_getContext failed");
         return nullptr;
     }
 
-    uint8_t *dst_data[4] = {nullptr};
-    int dst_linesize[4] = {0};
-    int ret = av_image_alloc(dst_data, dst_linesize, dst_w, dst_h, AV_PIX_FMT_BGR24, 1);
-    if (ret < 0) {
-        sws_freeContext(sws_ctx);
-        PyErr_SetString(PyExc_RuntimeError, "av_image_alloc failed");
-        return nullptr;
-    }
-
-    sws_scale(sws_ctx, frame->data, frame->linesize, 0, frame->height, dst_data, dst_linesize);
-    sws_freeContext(sws_ctx);
-
     npy_intp dims[3] = {dst_h, dst_w, 3};
     PyObject *arr = PyArray_SimpleNew(3, dims, NPY_UINT8);
     if (!arr) {
-        av_freep(&dst_data[0]);
         return nullptr;
     }
 
-    uint8_t *arr_data = (uint8_t *)PyArray_DATA((PyArrayObject *)arr);
-    int row_bytes = dst_w * 3;
-    for (int y = 0; y < dst_h; ++y) {
-        memcpy(arr_data + y * row_bytes, dst_data[0] + y * dst_linesize[0], row_bytes);
-    }
-    av_freep(&dst_data[0]);
+    uint8_t *dst_data[4] = {(uint8_t *)PyArray_DATA((PyArrayObject *)arr), nullptr};
+    int dst_linesize[4] = {dst_w*3, 0};
+    sws_scale(converter.context, frame->data, frame->linesize, 0, frame->height,
+              dst_data, dst_linesize);
 
     return arr;
 }
@@ -683,6 +703,7 @@ cleanup:
 static PyObject *
 read_video_fast_selected(PyObject *self, PyObject *args, PyObject *kwargs)
 {
+    PixelConverter converter;
     const char *path = nullptr;
     PyObject *frame_ids_obj = nullptr;
     int thread_count = 1;
@@ -943,7 +964,7 @@ read_video_fast_selected(PyObject *self, PyObject *args, PyObject *kwargs)
                             goto cleanup_selected;
                         }
                         if (export_pixels) {
-                            PyObject *px = convert_frame_to_bgr(frame, out_w, out_h);
+                            PyObject *px = convert_frame_to_bgr(frame, out_w, out_h, converter);
                             if (!px) {
                                 Py_DECREF(item);
                                 Py_DECREF(results);
@@ -1010,7 +1031,7 @@ read_video_fast_selected(PyObject *self, PyObject *args, PyObject *kwargs)
                             goto cleanup_selected;
                         }
                         if (export_pixels) {
-                            PyObject *px = convert_frame_to_bgr(frame, out_w, out_h);
+                            PyObject *px = convert_frame_to_bgr(frame, out_w, out_h, converter);
                             if (!px) {
                                 Py_DECREF(item);
                                 Py_DECREF(results);
@@ -1066,7 +1087,7 @@ read_video_fast_selected(PyObject *self, PyObject *args, PyObject *kwargs)
                             goto cleanup_selected;
                         }
                         if (export_pixels) {
-                            PyObject *px = convert_frame_to_bgr(frame, out_w, out_h);
+                            PyObject *px = convert_frame_to_bgr(frame, out_w, out_h, converter);
                             if (!px) {
                                 Py_DECREF(item);
                                 Py_DECREF(results);
@@ -1110,7 +1131,7 @@ read_video_fast_selected(PyObject *self, PyObject *args, PyObject *kwargs)
                         goto cleanup_selected;
                     }
                     if (export_pixels) {
-                        PyObject *px = convert_frame_to_bgr(frame, out_w, out_h);
+                        PyObject *px = convert_frame_to_bgr(frame, out_w, out_h, converter);
                         if (!px) {
                             Py_DECREF(item);
                             Py_DECREF(results);
@@ -1156,6 +1177,7 @@ cleanup_selected:
 static PyObject *
 read_video_fast_selected_segment(PyObject *self, PyObject *args, PyObject *kwargs)
 {
+    PixelConverter converter;
     const char *path = nullptr;
     PyObject *frame_ids_obj = nullptr;
     int seek_frame = 0;
@@ -1333,7 +1355,7 @@ read_video_fast_selected_segment(PyObject *self, PyObject *args, PyObject *kwarg
                         goto cleanup_segment;
                     }
                     if (export_pixels) {
-                        PyObject *px = convert_frame_to_bgr(frame, out_w, out_h);
+                        PyObject *px = convert_frame_to_bgr(frame, out_w, out_h, converter);
                         if (!px) {
                             Py_DECREF(item);
                             Py_DECREF(results);
@@ -1381,7 +1403,7 @@ read_video_fast_selected_segment(PyObject *self, PyObject *args, PyObject *kwarg
                     goto cleanup_segment;
                 }
                 if (export_pixels) {
-                    PyObject *px = convert_frame_to_bgr(frame, out_w, out_h);
+                    PyObject *px = convert_frame_to_bgr(frame, out_w, out_h, converter);
                     if (!px) {
                         Py_DECREF(item);
                         Py_DECREF(results);

@@ -2,12 +2,19 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-BUILD="$ROOT/build/ffmpeg_pixel"
-INSTALL="$ROOT/build_ffmpeg_install"
+INSTALL="${CODEC_FFMPEG_ROOT:-$ROOT/build_dependencies/ffmpeg}"
+if [[ -d "$INSTALL/include" && -d "$INSTALL/lib" ]]; then
+    echo "Reusing patched FFmpeg: $INSTALL"
+    exit 0
+fi
+if [[ -e "$INSTALL" ]]; then
+    echo "Incomplete FFmpeg installation: $INSTALL; use a new CODEC_FFMPEG_ROOT" >&2
+    exit 1
+fi
+BUILD="$(mktemp -d -t codec-ffmpeg-XXXXXXXX)"
+trap 'rm -rf -- "$BUILD"' EXIT
 PATCHDIR="$ROOT/ffmpeg_patch/bitcost_only"
 
-rm -rf "$BUILD" "$INSTALL"
-mkdir -p "$BUILD"
 
 tar xf "$ROOT/ffmpeg/ffmpeg-snapshot.tar.bz2" -C "$BUILD" --strip-components=1
 
@@ -31,17 +38,8 @@ patch -p1 < "$PATCHDIR/gcc13_mathops.patch"
 
 ./configure   --prefix="$INSTALL"   --enable-shared   --disable-static   --disable-programs   --disable-doc   --disable-debug   --enable-avcodec   --enable-avformat   --enable-avutil   --enable-swresample   --enable-swscale   --enable-protocol=file   --enable-demuxer=mov   --enable-demuxer=matroska   --enable-demuxer=h264   --enable-demuxer=hevc   --enable-parser=h264   --enable-parser=hevc   --enable-decoder=h264   --enable-decoder=hevc   --enable-decoder=vp9
 
-NPROC=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+NPROC="${CODEC_BUILD_JOBS:-8}"
 make -j"$NPROC"
 make install
-
-mkdir -p "$ROOT/src/codec_video_prep/libs"
-rm -f "$ROOT/src/codec_video_prep/libs/"* 2>/dev/null || true
-
-cp -P "$INSTALL"/lib/libavcodec.so* "$ROOT/src/codec_video_prep/libs/"
-cp -P "$INSTALL"/lib/libavformat.so* "$ROOT/src/codec_video_prep/libs/"
-cp -P "$INSTALL"/lib/libavutil.so* "$ROOT/src/codec_video_prep/libs/"
-cp -P "$INSTALL"/lib/libswresample.so* "$ROOT/src/codec_video_prep/libs/" 2>/dev/null || true
-cp -P "$INSTALL"/lib/libswscale.so* "$ROOT/src/codec_video_prep/libs/"
 
 echo "Pixel-capable FFmpeg build complete: $INSTALL"

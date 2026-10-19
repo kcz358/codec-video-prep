@@ -35,6 +35,9 @@ class InMemoryPreinferResult:
     src_patch_positions: np.ndarray
     frame_ids: np.ndarray
     summary: Dict[str, Any]
+    regions: np.ndarray | None = None
+    src_region_indices: np.ndarray | None = None
+    full_frames_rgb: np.ndarray | None = None
 
     @property
     def timings(self) -> Dict[str, Any]:
@@ -235,7 +238,38 @@ def run_preinfer_memory(
 ) -> InMemoryPreinferResult:
     """Run preprocessing and return NumPy arrays without writing artifacts."""
     kwargs.pop("out_dir", None)
+    merge_config = kwargs.pop("merge_config", None)
+    if merge_config is not None:
+        return _run_merge_preinfer_memory(video, merge_config, kwargs)
     return run_preinfer_memory_config(PreinferConfig(video=video, out_dir="", **kwargs))
+
+
+def _run_merge_preinfer_memory(video, config, kwargs):
+    from dataclasses import replace
+    from codec_selector.core.probe import probe_video
+    from codec_selector.plugins.samplers.basic import sample_frames
+    from .merge import CodecMergeConfig, run_codec_merge_memory
+
+    if not isinstance(config, CodecMergeConfig):
+        raise TypeError('merge_config must be a CodecMergeConfig')
+    if kwargs.pop('patch', 16) != 16 or kwargs.pop('block_size', 2) != 2:
+        raise ValueError('codec merging requires patch=16 and block_size=2')
+    updates = {name: kwargs.pop(name) for name in
+               ('num_sampled_frames', 'max_pixels', 'images_per_group', 'thread_count') if name in kwargs}
+    config = replace(config, **updates)
+    sampling = {name: kwargs.pop(name) for name in
+                ('frame_sampling_mode', 'sample_fps', 'start', 'end') if name in kwargs}
+    if kwargs:
+        raise TypeError(f'unsupported codec merge arguments: {", ".join(sorted(kwargs))}')
+    sampling.setdefault('frame_sampling_mode', 'uniform_count')
+    frame_ids, _ = sample_frames(probe_video(video), BitcostReadinessConfig(
+        video=video, out_dir='', num_sampled_frames=config.num_sampled_frames,
+        **sampling))
+    frame_ids = sorted(set(int(frame_id) for frame_id in frame_ids))
+    result = run_codec_merge_memory(video, config, frame_ids)
+    return InMemoryPreinferResult(result.canvases_rgb, result.src_patch_positions,
+        result.frame_ids, result.summary, result.regions, result.src_region_indices,
+        result.full_frames_rgb)
 
 
 def run_preinfer_memory_config(config: PreinferConfig) -> InMemoryPreinferResult:

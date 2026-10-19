@@ -8,6 +8,7 @@
 #define CVR_MOTION_MAGIC 0x43564d56U
 #define CVR_TARGET_MAGIC 0x43565254U
 #define CVR_MOTION_CELL_SIZE 8
+#define CVR_CODING_MAGIC 0x43564355U
 
 typedef struct CvrMotionContext {
     uint32_t magic;
@@ -26,6 +27,12 @@ typedef struct CvrMotionMap {
     AVRational time_base;
     float cells[];
 } CvrMotionMap;
+
+typedef struct CvrCodingMap {
+    uint32_t magic;
+    int32_t version, width, height, cell_size;
+    int32_t cells[];
+} CvrCodingMap;
 
 static inline int cvr_motion_requested(AVCodecContext *avctx, AVFrame *frame)
 {
@@ -52,6 +59,60 @@ static inline CvrMotionMap *cvr_motion_map(AVFrame *frame)
         }
     }
     return NULL;
+}
+
+static inline CvrCodingMap *cvr_coding_map(AVFrame *frame)
+{
+    int i;
+    for (i = 0; i < frame->nb_side_data; i++) {
+        AVFrameSideData *sd = frame->side_data[i];
+        if (sd->type == AV_FRAME_DATA_SEI_UNREGISTERED && sd->size >= sizeof(CvrCodingMap)) {
+            CvrCodingMap *map = (CvrCodingMap *)sd->data;
+            if (map->magic == CVR_CODING_MAGIC && map->version == 1)
+                return map;
+        }
+    }
+    return NULL;
+}
+
+static inline int cvr_coding_init(AVCodecContext *avctx, AVFrame *frame)
+{
+    AVFrameSideData *sd;
+    CvrCodingMap *map;
+    int w = (frame->width + CVR_MOTION_CELL_SIZE - 1) / CVR_MOTION_CELL_SIZE;
+    int h = (frame->height + CVR_MOTION_CELL_SIZE - 1) / CVR_MOTION_CELL_SIZE;
+    if (!cvr_motion_requested(avctx, frame))
+        return 0;
+    sd = av_frame_new_side_data(frame, AV_FRAME_DATA_SEI_UNREGISTERED,
+                               sizeof(*map) + (size_t)w * h * 5 * sizeof(int32_t));
+    if (!sd)
+        return AVERROR(ENOMEM);
+    memset(sd->data, 0xff, sd->size);
+    map = (CvrCodingMap *)sd->data;
+    map->magic = CVR_CODING_MAGIC;
+    map->version = 1;
+    map->width = w;
+    map->height = h;
+    map->cell_size = CVR_MOTION_CELL_SIZE;
+    return 0;
+}
+
+static inline void cvr_coding_store(AVFrame *frame, int x, int y, int size, int mode)
+{
+    CvrCodingMap *map = cvr_coding_map(frame);
+    int gx, gy;
+    if (!map)
+        return;
+    for (gy = y / map->cell_size; gy < FFMIN(map->height, (y + size) / map->cell_size); gy++) {
+        for (gx = x / map->cell_size; gx < FFMIN(map->width, (x + size) / map->cell_size); gx++) {
+            int32_t *cell = map->cells + ((size_t)gy * map->width + gx) * 5;
+            cell[0] = x;
+            cell[1] = y;
+            cell[2] = size;
+            cell[3] = size;
+            cell[4] = mode;
+        }
+    }
 }
 
 static inline int cvr_motion_init(AVCodecContext *avctx, AVFrame *frame)

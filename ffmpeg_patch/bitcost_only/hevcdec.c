@@ -2716,6 +2716,7 @@ static int hls_coding_unit(HEVCContext *s, int x0, int y0, int log2_cb_size)
     }
 
     set_ct_depth(s, x0, y0, log2_cb_size, lc->ct_depth);
+    cvr_coding_store(s->frame, x0, y0, cb_size, lc->cu.pred_mode);
 
     return 0;
 }
@@ -3426,6 +3427,9 @@ static int hevc_frame_start(HEVCContext *s)
     if (ret < 0)
         goto fail;
     ret = cvr_motion_init(s->avctx, s->frame);
+    if (ret < 0)
+        goto fail;
+    ret = cvr_coding_init(s->avctx, s->frame);
     if (ret < 0)
         goto fail;
 
