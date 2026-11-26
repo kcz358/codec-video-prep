@@ -146,6 +146,12 @@ class CodecMergeResult:
         return np.concatenate(([0], np.cumsum(self.frame_region_counts)))
 
     @property
+    def tile_patch_regions(self) -> np.ndarray:
+        """Per-tile (frame ordinal, patch y, patch x, patch height, patch width)."""
+        frame_ordinals = np.repeat(np.arange(len(self.frame_ids)), self.frame_region_counts)
+        return np.column_stack((frame_ordinals, self.regions[:, 1:] // 16)).astype(np.int64)
+
+    @property
     def timings(self) -> dict:
         return dict(self.summary.get('timings', {}))
 

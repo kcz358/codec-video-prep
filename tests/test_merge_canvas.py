@@ -34,6 +34,9 @@ def test_canvas_preserves_tiles_centers_padding_and_gops():
         else:
             np.testing.assert_array_equal(rgb, tiles[index])
     assert result.canvases_rgb is canvases
+    assert result.tile_patch_regions.tolist() == [[0, 0, 0, 4, 8]] + [
+        [1, y, x, 2, 2] for y in (0, 2) for x in (0, 2, 4, 6)
+    ] + [[2, 0, 0, 4, 8]]
 
 
 def test_memory_merge_api_preserves_segment_and_old_result_fields():
@@ -46,12 +49,13 @@ def test_memory_merge_api_preserves_segment_and_old_result_fields():
         return CodecMergeResult(np.zeros((len(ids), 32, 32, 3), np.uint8),
             np.array([[i, 0, 0, 64, 64] for i in range(len(ids))]),
             np.array(ids), np.array(ids)/10, np.ones(len(ids), np.int32),
-            np.array([0, len(ids)]), {'output_hw': [64, 64], 'source_fps': 10})
+            np.array([0, len(ids)]), {'output_hw': [64, 64], 'source_fps': 10},
+            full_frames_rgb=np.zeros((len(ids), 64, 64, 3), np.uint8) if config.return_full_frames else None)
 
     with patch('codec_selector.core.probe.probe_video', return_value=meta), \
          patch('codec_video_prep.merge.run_codec_merge_memory', side_effect=fake_merge):
         result = run_preinfer_memory('video.mp4', merge_config=CodecMergeConfig(),
-            frame_sampling_mode='fps', sample_fps=2, start=2, end=3)
+            frame_sampling_mode='fps', sample_fps=2, start=2, end=3, return_full_frames=True)
 
     assert captured['ids'] == [20, 25]
     assert result.canvases_rgb.shape == (2, 64, 64, 3)
@@ -60,3 +64,7 @@ def test_memory_merge_api_preserves_segment_and_old_result_fields():
     assert result.summary['hb_wb'] == [4, 4]
     assert result.regions.shape == (2, 5)
     assert result.src_region_indices[result.src_region_indices >= 0].tolist() == [0, 1]
+    assert captured['config'].return_full_frames
+    assert result.full_frames_rgb.shape == (2, 64, 64, 3)
+    assert result.tiles_rgb.shape == (2, 32, 32, 3)
+    assert result.tile_patch_regions.tolist() == [[0, 0, 0, 4, 4], [1, 0, 0, 4, 4]]

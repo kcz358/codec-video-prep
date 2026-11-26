@@ -38,6 +38,8 @@ class InMemoryPreinferResult:
     regions: np.ndarray | None = None
     src_region_indices: np.ndarray | None = None
     full_frames_rgb: np.ndarray | None = None
+    tiles_rgb: np.ndarray | None = None
+    tile_patch_regions: np.ndarray | None = None
 
     @property
     def timings(self) -> Dict[str, Any]:
@@ -255,7 +257,7 @@ def _run_merge_preinfer_memory(video, config, kwargs):
     if kwargs.pop('patch', 16) != 16 or kwargs.pop('block_size', 2) != 2:
         raise ValueError('codec merging requires patch=16 and block_size=2')
     updates = {name: kwargs.pop(name) for name in
-               ('num_sampled_frames', 'max_pixels', 'images_per_group', 'thread_count') if name in kwargs}
+               ('num_sampled_frames', 'max_pixels', 'images_per_group', 'thread_count', 'return_full_frames') if name in kwargs}
     config = replace(config, **updates)
     sampling = {name: kwargs.pop(name) for name in
                 ('frame_sampling_mode', 'sample_fps', 'start', 'end') if name in kwargs}
@@ -269,7 +271,7 @@ def _run_merge_preinfer_memory(video, config, kwargs):
     result = run_codec_merge_memory(video, config, frame_ids)
     return InMemoryPreinferResult(result.canvases_rgb, result.src_patch_positions,
         result.frame_ids, result.summary, result.regions, result.src_region_indices,
-        result.full_frames_rgb)
+        result.full_frames_rgb, result.tiles_rgb, result.tile_patch_regions)
 
 
 def run_preinfer_memory_config(config: PreinferConfig) -> InMemoryPreinferResult:
