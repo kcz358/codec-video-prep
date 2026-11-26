@@ -3,6 +3,8 @@
 from dataclasses import asdict
 from fractions import Fraction
 from queue import Full, Queue
+import pickle
+import tempfile
 from threading import Event, Thread
 import time
 from typing import Sequence
@@ -13,15 +15,17 @@ import numpy as np
 def iter_encoder_gops(video: str, config, frame_ids: Sequence[int] | None = None):
     if config.merge_workers != 1:
         raise ValueError('encoder metadata streaming currently requires merge_workers=1')
-    from .merge import merge_decoded_gop
+    from .merge import _merge_decoded_group
 
     started = time.perf_counter()
     encoded = _iter_encoded_gops(video, config, frame_ids)
     if config.encoder_merge_prefetch:
         encoded = _prefetch_gops(encoded, config.encoder_merge_prefetch)
+    if config.adaptive_gop:
+        encoded = _iter_adaptive_groups(encoded, config)
     try:
         for items, source_ids, summary, timings in encoded:
-            result = merge_decoded_gop(items, summary['sample_fps'],
+            result = _merge_decoded_group(items, summary['sample_fps'],
                 sum(item['packet_size'] * 8 for item in items), config,
                 source_ids, summary['source_fps'])
             result.summary.update(summary)
@@ -30,6 +34,50 @@ def iter_encoder_gops(video: str, config, frame_ids: Sequence[int] | None = None
             yield result
     finally:
         encoded.close()
+
+
+def _iter_adaptive_groups(encoded, config):
+    from codec_selector.core.pipeline import _build_adaptive_gop_groups
+
+    with tempfile.TemporaryFile() as cache:
+        costs = []
+        try:
+            for items, source_ids, summary, timings in encoded:
+                records = [{key: item[key] for key in
+                            ('frame_idx', 'pict_type', 'pixels', 'bitcost', 'packet_size')} for item in items]
+                costs.extend(float(np.asarray(item['bitcost']['sub_mb_bit_cost'], np.float64).sum()) for item in records)
+                pickle.dump((records, source_ids, summary, timings), cache, protocol=pickle.HIGHEST_PROTOCOL)
+                del items, records
+        finally:
+            encoded.close()
+        tick = time.perf_counter()
+        groups, debug = _build_adaptive_gop_groups(list(range(len(costs))),
+            [np.asarray([cost]) for cost in costs], config.min_gop_frames, config.max_gop_frames,
+            config.adaptive_gop_gamma, config.adaptive_gop_percentile)
+        grouping_seconds = time.perf_counter()-tick
+        cache.seek(0)
+        records = []
+        offset = 0
+        for group in groups:
+            items = []
+            source_ids = []
+            timings = {}
+            while len(items) < group.frame_count:
+                if offset == len(records):
+                    records, ids, summary, chunk_timings = pickle.load(cache)
+                    offset = 0
+                    for name, seconds in chunk_timings.items():
+                        timings[name] = timings.get(name, 0.0) + seconds
+                count = min(group.frame_count-len(items), len(records)-offset)
+                items.extend(records[offset:offset+count])
+                source_ids.extend(ids[offset:offset+count])
+                offset += count
+            if group.group_idx == 0:
+                timings['adaptive_grouping'] = grouping_seconds
+            yield items, np.asarray(source_ids, np.int64), {
+                **summary, 'gop_index': group.group_idx, 'grouping_mode': 'adaptive_bitcost',
+                'stop_reason': group.stop_reason, 'adaptive_gop_threshold': debug['threshold'],
+                **group.readiness}, timings
 
 
 def _prefetch_gops(encoded, capacity):

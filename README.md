@@ -8,9 +8,10 @@ same-frame regions using GOP-wide lowest summed bitcost first.
 Every region becomes one 32×32 RGB tile; no frame or spatial region is dropped.
 The default `metadata_source="encoder"` exports final CU, motion/reference and
 spatial CABAC bitcost during the same x265 encode. Merging uses bitcost alone,
-without motion matching or RGB prediction-error checks. It retains a bounded source
-RGB chunk plus delayed encoder frames and one GOP, then reuses those pixels
-for merging; it writes no prepared video and performs no second decode.
+without motion matching or RGB prediction-error checks. Adaptive grouping caches
+encoded pixels and spatial bitcost in a temporary file, computes the threshold
+over the complete sampled video, then reads and merges one group at a time.
+It encodes once and performs no second decode with encoder metadata.
 
 ```python
 from codec_video_prep import CodecMergeConfig, iter_codec_merge
@@ -45,7 +46,7 @@ No populated tile is truncated or duplicated to meet this packing multiple.
 `CodecMergeConfig(return_full_frames=True)` additionally returns
 `full_frames_rgb[F,H,W,3]`: resized source RGB before pooling, suitable for
 reconstruction targets. It reuses encoder-held pixels without another decode.
-The default is false; iterator users retain only one GOP of target pixels.
+The default is false; iterator users retain target pixels for the current group.
 
 Each pooled tile's four16×16 patches form a2×2 layout centered on its original
 region. For a region `(y,x,h,w)`, its patch-grid anchor is
@@ -85,17 +86,30 @@ dimensions aligned to32. Set the encoder time base explicitly for low FPS.
 The minimum GOP token count is `ceil(video_packet_bits / (32*32*24))`.
 This caps token reduction at the measured RGB byte compression ratio. It is
 a numerical budget convention, not an equivalence of bits and visual tokens.
-Geometric limits and protected I frames can prevent reaching the budget.
+Geometric limits, protected group starts and I frames can prevent reaching the budget.
 Bitcost merges have no pixel-distortion threshold.
 
-Defaults preserve the experimental `medium`, lossless, ref3, adaptive scenecut,
-keyint64/min-keyint8 policy. `fast` reduces encode time but can increase packet
+Merge grouping defaults to `adaptive_gop=True`, `adaptive_gop_gamma=0.0` and
+`adaptive_gop_percentile=75.0`. It reuses selection's adaptive grouping rule:
+sum each sampled frame's final spatial bitcost, then split before a frame whose
+cost is strictly above the whole-video percentile once `min_gop_frames=8`
+frames have accumulated. A positive gamma supplies an absolute threshold in bits
+instead; `max_gop_frames=64` also forces a split. The tail may be shorter than
+the minimum. Group starts remain full-resolution32×32 tiles even when encoded
+as P frames; `picture_types` preserves actual encoder output. Existing I frames
+inside a group also remain protected. Each group's token budget uses the sum of
+its actual packet bits; an adaptive group is not an independently decodable GOP.
+
+Set `adaptive_gop=False` to merge the original encoded GOPs as they arrive,
+without whole-video caching. Encoding retains the experimental `medium`,
+lossless, ref3, scenecut40, keyint64/min-keyint8 policy. `fast` reduces encode time but can increase packet
 bits and final token counts. `encoder_threads`, `encoder_frame_threads` and
 `encoder_wpp` configure x265 independently of source decoder `thread_count`.
 Unset encoder counts inherit `thread_count`; WPP defaults off.
 
 Set `encoder_merge_prefetch=1` to encode and decode upcoming GOPs on a
-background thread while the calling thread merges the current GOP. Zero
+background thread while the calling thread caches them, or merges them when
+adaptive grouping is disabled. Zero
 preserves serial execution. Results retain their original order; the queue
 is bounded by this GOP count, with one additional GOP possibly held by the
 producer. This works inside PyTorch DataLoader daemon workers without
@@ -128,9 +142,10 @@ platform-specific; compile them again when changing architecture/platform.
 
 Use `merge_workers=1` with encoder streaming; PyTorch DataLoader workers can
 process different videos concurrently. Decoding remains necessary for source
-pixels. The encoder metadata path reports `encoded_decode=0` and exports GOP
-results as encoding proceeds. The RGB chunk bound is `decode_chunk_frames`;
-encoder lookahead and the current GOP add a bounded number of retained frames.
+pixels. The encoder metadata path reports `encoded_decode=0`. Adaptive results
+begin after the whole sampled video has been encoded and cached. The RGB chunk
+bound is `decode_chunk_frames`; encoder lookahead and current groups add a bounded
+number of retained frames. Temporary storage scales with sampled video size.
 
 The exported bitcost measures final arithmetic coding state, rather than the
 old decoder's byte-granularity consumption. It is not a rate-distortion search

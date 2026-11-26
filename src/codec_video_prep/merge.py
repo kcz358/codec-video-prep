@@ -39,6 +39,9 @@ class CodecMergeConfig:
     images_per_group: int = 2
     return_full_frames: bool = False
     max_region_size: int = 256
+    adaptive_gop: bool = True
+    adaptive_gop_gamma: float = 0.0
+    adaptive_gop_percentile: float = 75.0
 
     def __post_init__(self):
         if min(self.num_sampled_frames, self.max_pixels, self.max_gop_frames,
@@ -58,6 +61,10 @@ class CodecMergeConfig:
             raise ValueError('metadata_source must be encoder or decoder')
         if self.max_region_size < 32 or self.max_region_size % 32:
             raise ValueError('max_region_size must be a positive multiple of32')
+        if not math.isfinite(self.adaptive_gop_gamma) or self.adaptive_gop_gamma < 0:
+            raise ValueError('adaptive_gop_gamma must be finite and nonnegative')
+        if not math.isfinite(self.adaptive_gop_percentile) or not 0 <= self.adaptive_gop_percentile <= 100:
+            raise ValueError('adaptive_gop_percentile must be between0 and100')
 
 
 @dataclass
@@ -226,11 +233,20 @@ def merge_decoded_gop(items: Sequence[dict], sample_fps: float, payload_bits: in
                       config: CodecMergeConfig | None = None,
                       source_frame_ids: Sequence[int] | None = None,
                       source_fps: float | None = None) -> CodecMergeResult:
-    config = config or CodecMergeConfig()
     if not items or items[0].get('pict_type') != 'I' or any(i.get('pict_type') == 'B' for i in items):
         raise ValueError('a complete no-B GOP starting with I is required')
     if any(i.get('pict_type') == 'I' for i in items[1:]):
         raise ValueError('merge_decoded_gop accepts exactly one GOP')
+    return _merge_decoded_group(items, sample_fps, payload_bits, config, source_frame_ids, source_fps)
+
+
+def _merge_decoded_group(items: Sequence[dict], sample_fps: float, payload_bits: int,
+                         config: CodecMergeConfig | None = None,
+                         source_frame_ids: Sequence[int] | None = None,
+                         source_fps: float | None = None) -> CodecMergeResult:
+    config = config or CodecMergeConfig()
+    if not items or any(i.get('pict_type') not in {'I', 'P'} for i in items):
+        raise ValueError('a nonempty group of I/P frames is required')
     started = time.perf_counter()
     height, width = items[0]['pixels'].shape[:2]
     if height % 32 or width % 32 or any(i['pixels'].shape[:2] != (height, width) for i in items):
@@ -245,7 +261,7 @@ def merge_decoded_gop(items: Sequence[dict], sample_fps: float, payload_bits: in
     tick = time.perf_counter()
     merged = allocate_bitcost_patches(boxes, costs, payload_bits,
         max_region_size=config.max_region_size,
-        protected_frames=[index for index, item in enumerate(items) if item['pict_type'] == 'I'])
+        protected_frames=[index for index, item in enumerate(items) if index == 0 or item['pict_type'] == 'I'])
     allocation_seconds = time.perf_counter()-tick
     tick = time.perf_counter()
     tiles = [pool_regions(i['pixels'][..., ::-1], b) for i, b in zip(items, merged.regions)]
@@ -272,7 +288,7 @@ def merge_decoded_gop(items: Sequence[dict], sample_fps: float, payload_bits: in
         np.stack([item['pixels'][..., ::-1] for item in items]) if config.return_full_frames else None)
 
 
-def _merge_encoded_gop(task) -> CodecMergeResult:
+def _read_encoded_gop(task):
     from .cv_reader_fast import read_video_fast_selected_segment
     video, first, end, fps, config, ids, source_fps, bits, index, output_hw, probe_seconds = task
     tick = time.perf_counter()
@@ -282,9 +298,16 @@ def _merge_encoded_gop(task) -> CodecMergeResult:
     if [int(i['frame_idx']) for i in items] != list(range(first, end)):
         raise RuntimeError('native decoder did not return the complete encoded GOP')
     decode_seconds = time.perf_counter()-tick
-    result = merge_decoded_gop(items, fps, bits, config, ids, source_fps)
-    result.summary.update({'gop_index': index, 'output_hw': output_hw})
-    result.summary['timings'].update({'encoded_decode': decode_seconds, 'packet_probe': probe_seconds})
+    return items, ids, {'gop_index': index, 'output_hw': output_hw,
+        'sample_fps': fps, 'source_fps': source_fps or fps}, {
+        'encoded_decode': decode_seconds, 'packet_probe': probe_seconds}
+
+
+def _merge_encoded_gop(task) -> CodecMergeResult:
+    items, ids, summary, timings = _read_encoded_gop(task)
+    result = merge_decoded_gop(items, summary['sample_fps'], task[7], task[4], ids, summary['source_fps'])
+    result.summary.update({'gop_index': summary['gop_index'], 'output_hw': summary['output_hw']})
+    result.summary['timings'].update(timings)
     return result
 
 
@@ -324,7 +347,40 @@ def iter_encoded_gops(video: str, sample_fps: float, config: CodecMergeConfig | 
               sum(int(p['size'])*8 for p in packets[first:end]), index,
               [stream['height'], stream['width']], probe_seconds if index == 0 else 0.0)
              for index, (first, end) in enumerate(zip(anchors, anchors[1:]+[len(packets)])))
-    if config.merge_workers == 1:
+    if config.adaptive_gop:
+        from .encoder_merge import _iter_adaptive_groups
+
+        def decoded():
+            if config.merge_workers == 1:
+                chunks = (_read_encoded_gop(task) for task in tasks)
+                yield from packet_sizes(chunks)
+            else:
+                with ProcessPoolExecutor(config.merge_workers, initializer=_init_merge_worker) as executor:
+                    def chunks():
+                        pending = deque()
+                        for task in tasks:
+                            pending.append(executor.submit(_read_encoded_gop, task))
+                            if len(pending) >= config.merge_workers:
+                                yield pending.popleft().result()
+                        while pending:
+                            yield pending.popleft().result()
+                    yield from packet_sizes(chunks())
+
+        def packet_sizes(chunks):
+            for items, source_ids, summary, timings in chunks:
+                first = int(items[0]['frame_idx'])
+                for item, packet in zip(items, packets[first:first+len(items)]):
+                    item['packet_size'] = int(packet['size'])
+                yield items, source_ids, summary, timings
+
+        with closing(_iter_adaptive_groups(decoded(), config)) as groups:
+            for items, source_ids, summary, timings in groups:
+                result = _merge_decoded_group(items, encoded_fps,
+                    sum(item['packet_size']*8 for item in items), config, source_ids, source_fps)
+                result.summary.update(summary)
+                result.summary['timings'].update(timings)
+                yield result
+    elif config.merge_workers == 1:
         for task in tasks:
             yield _merge_encoded_gop(task)
     else:
